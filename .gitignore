@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.env
+*.bak.eprj3
+.zhuomo_backups/
+fix_log.json
+reports/provider_verification/*.json
+.pytest_cache/
+.tmp/
+tests/golden/_generated/
