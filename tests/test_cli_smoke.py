@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -54,6 +55,33 @@ class CliSmokeTests(unittest.TestCase):
             _parse_lcsc_pairs(["R5C25744"])
         with self.assertRaises(SystemExit):
             _parse_lcsc_pairs(["=C25744"])
+
+    def test_check_rejects_missing_path(self) -> None:
+        """路径不存在时必须报可读错误，而不是抛 Python 堆栈。"""
+        proc = self._run_cli("check", str(Path(tempfile.gettempdir()) / "zhuomo_no_such_dir_9527"), "--no-doctor")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("工程路径不存在", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_check_rejects_directory_without_pcb(self) -> None:
+        """空目录过去会静默输出「未发现问题」，现在必须报错退出。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = self._run_cli("check", tmp, "--offline-supply", "--no-doctor")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("未能定位 PCB 源文件", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+
+    def test_check_rejects_empty_pcb_file(self) -> None:
+        """有 .epcb2 但一条图元都没有时，不能假装检查通过。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp)
+            (proj / "pcb").mkdir()
+            (proj / "fake.eprj3").write_text("", encoding="utf-8")
+            (proj / "pcb" / "PCB1.epcb2").write_text("", encoding="utf-8")
+            proc = self._run_cli("check", tmp, "--offline-supply", "--no-doctor")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("读不到任何图元", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
 
 
 if __name__ == "__main__":

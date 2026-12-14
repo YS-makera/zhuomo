@@ -20,7 +20,7 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 16 tests ... OK
+Ran 19 tests ... OK
 Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
@@ -38,6 +38,8 @@ Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact M
 三处立项欠账已还清：`fix --confirm-lcsc`（人工确认编号补填，端到端实测写回 `C25744`）、`check` 执行前 `lceda-pro` 环境预检（超时压到 4s、`--no-doctor` 可跳过、只写 stderr 不改退出码）、第二个 DRC 变差回滚用例（五项缺陷全量修复时整库回滚）。
 
 根目录补 `LICENSE`（MIT，与 `pyproject.toml` 声明一致），GitHub 侧 License 不再为空。
+
+可交付性兜底：`check` / `fix` 在「路径不存在」「找不到 `pcb/*.epcb2`」「解析到 0 个图元」三种情况下直接报错退出（退出码非 0），不再像以前那样对空目录输出「未发现问题」；`README.md` 新增「当前状态 Pre-alpha + 已知限制」与「3 分钟验证（不装 EDA、不配 Key）」两节，陌生人按文档三步就能看到真实报告。
 
 接手方式：读本文件 + `docs/项目日志.md` 顶部 3 条，不要通读历史。
 

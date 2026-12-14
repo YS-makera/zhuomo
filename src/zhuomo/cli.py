@@ -136,9 +136,50 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_snapshot_checked(project: str | Path) -> Any:
+    """载入工程快照，并把「路径不存在 / 不是 .eprj3 / 空板」变成可读错误而非 Python 堆栈。
+
+    这层存在的理由：陌生人第一次用最常见的失败是路径给错或指向空目录，
+    而空目录过去会一路跑到底并输出「未发现问题」——比报错更危险，等于给假结论。
+    """
+    project_path = Path(project)
+    if not project_path.exists():
+        raise SystemExit(f"工程路径不存在: {project_path}\n  请传入 .eprj3 工程根目录或 .eprj3 文件本身。")
+    try:
+        snapshot = load_project_snapshot(project_path)
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 任何解析异常都转成可读提示
+        raise SystemExit(
+            f"解析工程失败（不是有效的 .eprj3 工程？）: {project_path}\n  {type(exc).__name__}: {exc}"
+        ) from exc
+
+    if snapshot.pcb_file is None:
+        raise SystemExit(
+            f"未能定位 PCB 源文件（期望 {project_path}\\pcb\\*.epcb2）。\n"
+            f"  请确认传入的是 .eprj3 工程根目录；若工程只有原理图，本工具的投板检查无法进行。"
+        )
+
+    primitives = (
+        len(snapshot.components)
+        + len(snapshot.pads)
+        + len(snapshot.tracks)
+        + len(snapshot.vias)
+        + len(snapshot.outlines)
+        + len(snapshot.silkscreens)
+    )
+    if primitives == 0:
+        raise SystemExit(
+            f"解析成功但读不到任何图元（器件/焊盘/走线/过孔/板框均为 0），这不是可检查的板子: {project_path}\n"
+            f"  已解析 PCB 文件: {snapshot.pcb_file}\n"
+            f"  如果工程确实还没画完，请先在嘉立创 EDA 里完成布局布线再检查。"
+        )
+    return snapshot
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     cfg = load_rules_config(override_path=args.config)
-    snapshot = load_project_snapshot(args.project)
+    snapshot = _load_snapshot_checked(args.project)
     supply_client = LcscLookupClient(enable_network=not args.offline_supply)
 
     if not getattr(args, "no_doctor", False):
@@ -163,6 +204,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 def _cmd_fix(args: argparse.Namespace) -> int:
     cfg = load_rules_config(override_path=args.config)
+    _load_snapshot_checked(args.project)
     supply_client = LcscLookupClient(enable_network=not args.offline_supply)
     drc_runner = None if (args.no_drc or not args.apply) else _make_drc_runner(args.lceda_path)
 

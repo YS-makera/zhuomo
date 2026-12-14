@@ -38,6 +38,16 @@
 - Windows 10 / 11 + 嘉立创 EDA 专业版客户端（`lceda-pro.exe` V4.1.60+）
 - Python 3.10+（推荐 Python 3.12）
 
+**方式一：从 GitHub 直接安装（不需要 clone）**
+
+```powershell
+py -3.12 -m pip install "git+https://github.com/YS-makera/zhuomo.git"
+```
+
+需要本机已装 git。装完 `zhuomo --version` 能出版本号即成功。
+
+**方式二：clone 后本地开发安装**
+
 ```powershell
 # 本地可编辑安装
 py -3.12 -m pip install -e .
@@ -51,6 +61,48 @@ pipx install .
 ```powershell
 $env:DEEPSEEK_API_KEY="your-key"
 ```
+
+## 当前状态：Pre-alpha（能跑通，别用于生产）
+
+已经能用的：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、Agent Skill。
+
+**已知限制**——都会给出可读提示或明确报错，不会静默给错结论：
+
+- **立创商城实时查料接口已失效**（返回 404）。供应链 3 条规则在真机上只能标「未确认」，「补填立创编号」需用 `--confirm-lcsc` 人工确认；联网查料还会让每次 `check` 白等约 10 秒，建议加 `--offline-supply`
+- **没配模型 Key 时自动降级为静态正则**，报告里会写 `模式: static`；AI 语义标注与替代料推荐不参与，这不代表工具坏了
+- **DRC 联动需要本机装有嘉立创 EDA 专业版**；没有客户端时只用内置复检，`fix --apply` 的“DRC 变差回滚”不会触发
+- **传入空目录或非 `.eprj3` 工程会直接报错退出**（退出码非 0），不会再输出“未发现问题”
+- 仅 Windows 验证过；`python` 是商店占位符的机器请一律用 `py -3.12`
+
+## 3 分钟验证它能跑（不装 EDA、不配 Key）
+
+```powershell
+git clone https://github.com/YS-makera/zhuomo.git
+cd zhuomo
+py -3.12 -m pip install -e .
+
+# 造一块带 3 个缺陷的合成板（生成器在 tests/ 里，因此这一步需要 clone 后的仓库）
+py -3.12 -c "from pathlib import Path; from tests.golden.generator import GoldenSpec, create_synthetic_eprj3; print(create_synthetic_eprj3(Path('demo_board'), GoldenSpec(name='demo', defects=[{'type':'silkscreen_overlap'},{'type':'via_to_edge','clearance_mm':0.2},{'type':'dangling_net'}])))"
+
+# 只读检查：预期命中 3 条
+py -3.12 -m zhuomo check demo_board --static-only --offline-supply --no-doctor
+
+# 修复预览：预期给 3 条 planned 操作和前后坐标，不写盘
+py -3.12 -m zhuomo fix demo_board --offline-supply --no-drc
+```
+
+真实输出（2026-12-14 在本机实测）：
+
+```text
+- 模式: `static` | 规则数: 12 | 命中: 3 (可自动修复: 3)
+| ERROR   | `MFG_VIA_TO_EDGE`        | 是 | (35.00, 0.50) | 过孔 via_edge_1 距板边仅 0.200mm（要求 >= 0.30mm） |
+| WARNING | `MFG_SILKSCREEN_OVERLAP` | 是 | (10.00, 10.00) | 丝印 'R1' 压在焊盘或过孔上（间距 < 0.10mm） |
+| WARNING | `ELEC_DANGLING_NET`      | 是 | (42.00, 10.00) | 存在悬空走线 trk_dangling_1（网络: FLOAT_SIG） |
+
+| `planned` | `MFG_VIA_TO_EDGE` | `move_via_inward` | `via_edge_1` | (35.0, 0.5) -> (35.0, 0.65) |
+```
+
+三步都跑出上面这些，说明工具在你机器上是通的；后续换成你自己的 `.eprj3` 工程目录即可。
 
 ## 快速使用
 
@@ -107,7 +159,7 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 已完成代码并在合成工程闭环通过，待真机重载验证 | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通本地 `lceda-pro doctor`，待连接运行中编辑器实测 `PCB_Drc` | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（16 单元测试 + 10 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（19 单元测试 + 10 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 待下载公开工程实测 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 待配置 API Key 后实测 | `zhuomo providers --verify <proj>` |
 
