@@ -11,7 +11,8 @@
 - 阶段：证据补全期。截止 2027-02-12，内控线 2027-01-25
 - 规模：38 个受控文件、约 4800 行；`rules` / `fixer` / `ai` / `eda` / `reporting` / `cli` 分层
 - 实现程度：12 条检查规则、5 类自动修复、5 道安全保险（dry-run / 备份 / 局部退让 / 零差异校验 / DRC 恶化回滚）
-- 最新提交：`fa3b59b` chore: 建立跨 AI 协作规则与项目日志（其后还有一条「修正」提交）
+- 远程仓库：公开仓 https://github.com/YS-makera/zhuomo （2026-12-14 建成，首批 14 条提交已推送）
+- 最新提交：以 `git log -1 --oneline` 为准（本文件随提交更新，哈希会自指）；2026-12-14 建仓推送时为 `02d2d1e`
 
 ## 测试基线
 
@@ -28,16 +29,17 @@ Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact M
 跨 AI 协作基础设施：`AGENTS.md`（唯一事实源）、`CLAUDE.md` / `GEMINI.md`（指向）、
 `docs/STATUS.md`（状态快照）、`docs/项目日志.md`（账本）、`tools/log_entry.py`（条目生成器）。
 
+远程与留痕：GitHub 公开仓 `YS-makera/zhuomo` 已建成并推送 `main`（14 条提交），`origin` 已建立 upstream 跟踪。
+
 接手方式：读本文件 + `docs/项目日志.md` 顶部 3 条，不要通读历史。
 
 ## 下一步（按优先级）
 
-1. 建 GitHub 私有仓并推送；开发期私有、提交时转公开
-2. 修 README 与报名立项的口径冲突：立项写「模型不参与判定」，README 写「AI 负责语义理解与替代料决策」
-3. 拿一块真实板子跑一次 `zhuomo check`，结果如实写进 README
-4. 立创开源广场 3 块公开工程只读对照，统计误报
-5. 多模型实测 4 家（DeepSeek / 通义千问 / 智谱 GLM / Kimi）并留日志
-6. 录 5~8 分钟演示视频，终端必须可见
+1. 修 README 与报名立项的口径冲突：立项写「模型不参与判定」，README 写「AI 负责语义理解与替代料决策」
+2. 拿一块真实板子跑一次 `zhuomo check`，结果如实写进 README
+3. 立创开源广场 3 块公开工程只读对照，统计误报
+4. 多模型实测（申报 6 家，先跑通 DeepSeek 拿到第 1 家证据）并留日志
+5. 录 5~8 分钟演示视频，终端必须可见
 
 ## 已知坑
 
