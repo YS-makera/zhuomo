@@ -1,0 +1,321 @@
+"""Core data models and unit conversion helpers for Zhuomo."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+MIL_PER_MM = 1000.0 / 25.4
+MM_PER_MIL = 25.4 / 1000.0
+SCH_UNIT_TO_MM = 10.0 * MM_PER_MIL  # Schematic uses 10 mil units
+
+
+def mil_to_mm(value: float) -> float:
+    """Convert PCB mil value to millimeters."""
+    return float(value) * MM_PER_MIL
+
+
+def mm_to_mil(value: float) -> float:
+    """Convert millimeters to PCB mil value."""
+    return float(value) * MIL_PER_MM
+
+
+@dataclass
+class Point2D:
+    x_mm: float
+    y_mm: float
+
+    def to_dict(self) -> dict[str, float]:
+        return {"x_mm": round(self.x_mm, 4), "y_mm": round(self.y_mm, 4)}
+
+
+@dataclass
+class LogRecord:
+    type: str
+    id: str
+    ticket: int
+    body: Any
+    raw_line: str
+    doc_index: int
+    deleted: bool = False
+
+
+@dataclass
+class LogDocument:
+    doc_type: str
+    uuid: str
+    records: list[LogRecord] = field(default_factory=list)
+
+    def active_records(self) -> dict[tuple[str, str], LogRecord]:
+        """Resolve eventual consistency: highest ticket per (type, id), skip tombstones."""
+        latest: dict[tuple[str, str], LogRecord] = {}
+        for rec in self.records:
+            key = (rec.type, rec.id)
+            prev = latest.get(key)
+            if prev is None or rec.ticket >= prev.ticket:
+                latest[key] = rec
+        return {k: v for k, v in latest.items() if not v.deleted}
+
+    def max_ticket(self) -> int:
+        return max((r.ticket for r in self.records), default=0)
+
+
+@dataclass
+class ParsedBoardFile:
+    path: Path
+    documents: list[LogDocument] = field(default_factory=list)
+
+    def max_ticket(self) -> int:
+        return max((doc.max_ticket() for doc in self.documents), default=0)
+
+    def get_primary_doc(self, doc_type: str) -> LogDocument | None:
+        for doc in self.documents:
+            if doc.doc_type == doc_type:
+                return doc
+        return None
+
+
+@dataclass
+class ComponentInfo:
+    id: str
+    designator: str
+    footprint: str
+    x_mm: float
+    y_mm: float
+    angle: float = 0.0
+    layer_id: int = 1
+    value: str = ""
+    lcsc_part: str = ""
+    manufacturer_part: str = ""
+    expected_size_mm: tuple[float, float] | None = None
+    actual_size_mm: tuple[float, float] | None = None
+    doc_path: str = ""
+    attr_ids: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class PadInfo:
+    id: str
+    component_id: str
+    designator: str
+    pad_number: str
+    x_mm: float
+    y_mm: float
+    width_mm: float
+    height_mm: float
+    layer_id: int = 1
+    net_name: str = ""
+    shape: str = "RECT"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class SilkscreenInfo:
+    id: str
+    component_id: str
+    designator: str
+    text: str
+    x_mm: float
+    y_mm: float
+    width_mm: float
+    height_mm: float
+    layer_id: int = 3
+    angle: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class ViaInfo:
+    id: str
+    x_mm: float
+    y_mm: float
+    diameter_mm: float
+    drill_mm: float
+    net_name: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class TrackInfo:
+    id: str
+    start_x_mm: float
+    start_y_mm: float
+    end_x_mm: float
+    end_y_mm: float
+    width_mm: float
+    layer_id: int = 1
+    net_name: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class OutlineSegment:
+    id: str
+    points_mm: list[tuple[float, float]]
+    width_mm: float = 0.254
+    closed: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "points_mm": [[round(x, 4), round(y, 4)] for x, y in self.points_mm],
+            "width_mm": self.width_mm,
+            "closed": self.closed,
+        }
+
+
+@dataclass
+class CopperPourInfo:
+    id: str
+    net_name: str
+    layer_id: int
+    points_mm: list[tuple[float, float]]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class BoardSnapshot:
+    project_path: Path
+    pcb_file: Path | None = None
+    sch_files: list[Path] = field(default_factory=list)
+    layer_count: int = 2
+    components: list[ComponentInfo] = field(default_factory=list)
+    pads: list[PadInfo] = field(default_factory=list)
+    silkscreens: list[SilkscreenInfo] = field(default_factory=list)
+    vias: list[ViaInfo] = field(default_factory=list)
+    tracks: list[TrackInfo] = field(default_factory=list)
+    outlines: list[OutlineSegment] = field(default_factory=list)
+    pours: list[CopperPourInfo] = field(default_factory=list)
+    nets: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "project_path": str(self.project_path),
+            "pcb_file": str(self.pcb_file) if self.pcb_file else None,
+            "sch_files": [str(p) for p in self.sch_files],
+            "layer_count": self.layer_count,
+            "counts": {
+                "components": len(self.components),
+                "pads": len(self.pads),
+                "silkscreens": len(self.silkscreens),
+                "vias": len(self.vias),
+                "tracks": len(self.tracks),
+                "outlines": len(self.outlines),
+                "pours": len(self.pours),
+                "nets": len(self.nets),
+            },
+        }
+
+
+@dataclass
+class SemanticContext:
+    critical_nets: list[str] = field(default_factory=list)
+    decoupling_pairs: dict[str, str] = field(default_factory=dict)  # cap_designator -> ic_designator
+    power_rail_min_width_mm: dict[str, float] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    source: str = "static"  # "ai" or "static"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class Finding:
+    rule_id: str
+    category: str
+    severity: str
+    message: str
+    coordinates_mm: list[Point2D] = field(default_factory=list)
+    element_ids: list[str] = field(default_factory=list)
+    fixable: bool = False
+    suggestion: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rule_id": self.rule_id,
+            "category": self.category,
+            "severity": self.severity,
+            "message": self.message,
+            "coordinates_mm": [p.to_dict() for p in self.coordinates_mm],
+            "element_ids": list(self.element_ids),
+            "fixable": self.fixable,
+            "suggestion": self.suggestion,
+            "metadata": self.metadata,
+        }
+
+
+@dataclass
+class FixOperation:
+    rule_id: str
+    element_id: str
+    action: str
+    before: dict[str, Any]
+    after: dict[str, Any]
+    reason: str
+    status: str = "planned"  # planned | applied | skipped | rolled_back
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class CheckReport:
+    project_path: str
+    mode: str  # "ai" or "static"
+    findings: list[Finding] = field(default_factory=list)
+    semantic_context: SemanticContext = field(default_factory=SemanticContext)
+    drc_summary: dict[str, Any] = field(default_factory=dict)
+    stats: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "project_path": self.project_path,
+            "mode": self.mode,
+            "stats": self.stats,
+            "semantic_context": self.semantic_context.to_dict(),
+            "drc_summary": self.drc_summary,
+            "findings": [f.to_dict() for f in self.findings],
+        }
+
+
+@dataclass
+class FixReport:
+    project_path: str
+    applied: bool
+    backup_path: str | None = None
+    operations: list[FixOperation] = field(default_factory=list)
+    untouched_verified: bool | None = None
+    drc_before: dict[str, Any] = field(default_factory=dict)
+    drc_after: dict[str, Any] = field(default_factory=dict)
+    rolled_back: bool = False
+    rollback_reason: str | None = None
+    fix_log_path: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "project_path": self.project_path,
+            "applied": self.applied,
+            "backup_path": self.backup_path,
+            "untouched_verified": self.untouched_verified,
+            "rolled_back": self.rolled_back,
+            "rollback_reason": self.rollback_reason,
+            "fix_log_path": self.fix_log_path,
+            "drc_before": self.drc_before,
+            "drc_after": self.drc_after,
+            "operations": [op.to_dict() for op in self.operations],
+        }
