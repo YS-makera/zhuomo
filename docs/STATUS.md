@@ -11,7 +11,7 @@
 - 阶段：证据补全期。截止 2027-02-12，内控线 2027-01-25
 - 规模：38 个受控文件、约 4800 行；`rules` / `fixer` / `ai` / `eda` / `reporting` / `cli` 分层
 - 实现程度：12 条检查规则、5 类自动修复、5 道安全保险（dry-run / 备份 / 局部退让 / 零差异校验 / DRC 恶化回滚）
-- 最新提交：`e601cb4` chore: 添加 .gitattributes 统一换行符
+- 最新提交：`fa3b59b` chore: 建立跨 AI 协作规则与项目日志（其后还有一条「修正」提交）
 
 ## 测试基线
 
@@ -23,9 +23,12 @@ Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact M
 
 改动前后都要复核这组数字，掉一项就算回归。
 
-## 正在做
+## 已完成
 
-跨 AI 协作基础设施：`AGENTS.md`、`docs/STATUS.md`、`docs/项目日志.md`、`tools/log_entry.py`。
+跨 AI 协作基础设施：`AGENTS.md`（唯一事实源）、`CLAUDE.md` / `GEMINI.md`（指向）、
+`docs/STATUS.md`（状态快照）、`docs/项目日志.md`（账本）、`tools/log_entry.py`（条目生成器）。
+
+接手方式：读本文件 + `docs/项目日志.md` 顶部 3 条，不要通读历史。
 
 ## 下一步（按优先级）
 
