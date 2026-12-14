@@ -1,0 +1,47 @@
+# 当前状态
+
+> 每回合结束前更新。接手时只读这个文件 + `docs/项目日志.md` 顶部 3 条，不要通读历史。
+
+## 一句话
+
+代码主体已完成，现在缺的不是功能，是**可核验的证据**（真实工程运行记录、多模型实测、视频）。
+
+## 进度
+
+- 阶段：证据补全期。截止 2027-02-12，内控线 2027-01-25
+- 规模：38 个受控文件、约 4800 行；`rules` / `fixer` / `ai` / `eda` / `reporting` / `cli` 分层
+- 实现程度：12 条检查规则、5 类自动修复、5 道安全保险（dry-run / 备份 / 局部退让 / 零差异校验 / DRC 恶化回滚）
+- 最新提交：`e601cb4` chore: 添加 .gitattributes 统一换行符
+
+## 测试基线
+
+```text
+py -3.12 run_tests.py
+Ran 13 tests ... OK
+Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
+```
+
+改动前后都要复核这组数字，掉一项就算回归。
+
+## 正在做
+
+跨 AI 协作基础设施：`AGENTS.md`、`docs/STATUS.md`、`docs/项目日志.md`、`tools/log_entry.py`。
+
+## 下一步（按优先级）
+
+1. 建 GitHub 私有仓并推送；开发期私有、提交时转公开
+2. 修 README 与报名立项的口径冲突：立项写「模型不参与判定」，README 写「AI 负责语义理解与替代料决策」
+3. 拿一块真实板子跑一次 `zhuomo check`，结果如实写进 README
+4. 立创开源广场 3 块公开工程只读对照，统计误报
+5. 多模型实测 4 家（DeepSeek / 通义千问 / 智谱 GLM / Kimi）并留日志
+6. 录 5~8 分钟演示视频，终端必须可见
+
+## 已知坑
+
+- `python` 是 Windows 商店占位符，必须 `py -3.12`
+- Windows 管道下 CLI 曾因 cp936 编码崩在读线程，已在 `cli.py` 强制 UTF-8
+- 供应链规则里的现货/停产是动态数据，查不到时标「未确认」，不许硬判
+
+## 禁止触碰
+
+`config/rules.default.yaml` 的规则 ID、`.zhuomo_backups/`、`fix_log.json`、`.env`
