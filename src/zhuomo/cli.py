@@ -1,0 +1,225 @@
+"""Command-line interface for 琢磨 Zhuomo."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from zhuomo import __version__
+from zhuomo.ai.nl_config import generate_nl_override
+from zhuomo.ai.providers import OpenAICompatClient, ProviderError, list_providers_status, verify_provider
+from zhuomo.ai.semantic import (
+    annotate_circuit_with_ai,
+    build_circuit_summary,
+    build_static_semantic_context,
+)
+from zhuomo.eda.cli_bridge import LcedaCliBridge, LcedaCliError
+from zhuomo.eda.eprj3_parser import load_project_snapshot
+from zhuomo.fixer.engine import FixEngine
+from zhuomo.reporting.formatter import format_check_report, format_fix_report
+from zhuomo.rules.base import RuleEngine
+from zhuomo.rules.config import load_rules_config
+from zhuomo.rules.supply_chain import LcscLookupClient
+
+
+def _make_drc_runner(lceda_path: str | None) -> Any:
+    bridge = LcedaCliBridge(executable=lceda_path)
+    doc = bridge.doctor()
+    if not doc.get("available") or not doc.get("connected"):
+        return None
+
+    def _run(project_dir: Path) -> dict[str, Any]:
+        session_id = None
+        try:
+            session_id = bridge.open_project(project_dir, headless=True)
+            return bridge.run_pcb_drc(session_id)
+        except LcedaCliError as exc:
+            return {"passed": False, "violationCount": -1, "error": str(exc)}
+        finally:
+            if session_id:
+                try:
+                    bridge.close_session(session_id, destroy=True)
+                except LcedaCliError:
+                    pass
+
+    return _run
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    bridge = LcedaCliBridge(executable=args.lceda_path)
+    eda_status = bridge.doctor()
+    deps = {
+        "python": sys.version.split()[0],
+        "yaml": importlib.util.find_spec("yaml") is not None,
+        "shapely": importlib.util.find_spec("shapely") is not None,
+    }
+    providers = list_providers_status()
+    payload = {
+        "zhuomo_version": __version__,
+        "platform": sys.platform,
+        "dependencies": deps,
+        "lceda_pro": eda_status,
+        "providers_configured": [p["id"] for p in providers if p["configured"]],
+        "providers_total": len(providers),
+    }
+
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"琢磨 Zhuomo v{__version__} 环境诊断")
+        print(f"- Python: {deps['python']} | PyYAML: {deps['yaml']} | Shapely: {deps['shapely']}")
+        print(f"- lceda-pro.exe: {eda_status.get('executable') or '未找到'}")
+        print(f"- 端点状态: available={eda_status.get('available')}, connected={eda_status.get('connected')}, endpoint={eda_status.get('endpoint')}")
+        if eda_status.get("error"):
+            print(f"- 提示: {eda_status['error']}")
+        cfg_list = payload["providers_configured"]
+        print(f"- 已配置模型厂商 ({len(cfg_list)}/{len(providers)}): {', '.join(cfg_list) if cfg_list else '暂无（将使用静态规则）'}")
+    return 0
+
+
+def _cmd_check(args: argparse.Namespace) -> int:
+    cfg = load_rules_config(override_path=args.config)
+    snapshot = load_project_snapshot(args.project)
+    supply_client = LcscLookupClient(enable_network=not args.offline_supply)
+
+    if args.static_only:
+        semantic = build_static_semantic_context(snapshot, cfg)
+    else:
+        client = OpenAICompatClient(provider_id=args.provider) if args.provider or cfg.get("ai", {}).get("enabled_by_default", True) else None
+        semantic = annotate_circuit_with_ai(snapshot, cfg, client=client)
+
+    only_rules = set(args.rules) if args.rules else None
+    engine = RuleEngine(cfg, supply_client=supply_client)
+    report = engine.run(snapshot, semantic=semantic, only_rules=only_rules)
+    rendered = format_check_report(report, as_json=args.json)
+
+    if args.output:
+        Path(args.output).write_text(rendered, encoding="utf-8")
+    print(rendered)
+    return 0
+
+
+def _cmd_fix(args: argparse.Namespace) -> int:
+    cfg = load_rules_config(override_path=args.config)
+    supply_client = LcscLookupClient(enable_network=not args.offline_supply)
+    drc_runner = None if (args.no_drc or not args.apply) else _make_drc_runner(args.lceda_path)
+
+    only_rules = set(args.rules) if args.rules else None
+    fixer = FixEngine(cfg, supply_client=supply_client, drc_runner=drc_runner)
+    report = fixer.run(
+        args.project,
+        apply=args.apply,
+        only_rules=only_rules,
+        fix_log_path=args.fix_log,
+    )
+    rendered = format_fix_report(report, as_json=args.json)
+    print(rendered)
+    return 1 if report.rolled_back else 0
+
+
+def _cmd_nl_config(args: argparse.Namespace) -> int:
+    try:
+        client = OpenAICompatClient(provider_id=args.provider)
+    except ProviderError:
+        client = None
+    override = generate_nl_override(args.instruction, client=client)
+    if args.json:
+        rendered = json.dumps(override, indent=2, ensure_ascii=False)
+    else:
+        rendered = yaml.safe_dump(override, sort_keys=False, allow_unicode=True)
+
+    if args.output:
+        Path(args.output).write_text(rendered, encoding="utf-8")
+    print(rendered)
+    return 0
+
+
+def _cmd_providers(args: argparse.Namespace) -> int:
+    statuses = list_providers_status()
+    if args.verify:
+        snapshot = load_project_snapshot(args.verify)
+        summary = build_circuit_summary(snapshot)
+        out_dir = Path("reports") / "provider_verification"
+        results = [verify_provider(row["id"], summary, output_dir=out_dir) for row in statuses]
+        if args.json:
+            print(json.dumps(results, indent=2, ensure_ascii=False))
+        else:
+            print("| Provider | 名称 | 模型 | 状态 | 耗时 (ms) |")
+            print("| --- | --- | --- | --- | --- |")
+            for r in results:
+                st = "PASS" if r.get("ok") else f"SKIP/FAIL ({r.get('error', '')})"
+                print(f"| `{r['provider']}` | {r['display_name']} | `{r['model']}` | {st} | {r.get('duration_ms', '-')} |")
+        return 0
+
+    if args.json:
+        print(json.dumps(statuses, indent=2, ensure_ascii=False))
+    else:
+        print("| Provider ID | 厂商 | 环境变量 | 默认模型 | 已配置 |")
+        print("| --- | --- | --- | --- | --- |")
+        for row in statuses:
+            flag = "是" if row["configured"] else "否"
+            print(f"| `{row['id']}` | {row['display_name']} | `{row['env_var']}` | `{row['default_model']}` | {flag} |")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="zhuomo",
+        description="琢磨 Zhuomo — EasyEDA Pro (.eprj3) 投板前检查与安全局部自动修复工具",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_doc = sub.add_parser("doctor", help="检查 lceda-pro CLI 端点、Python 依赖及模型密钥")
+    p_doc.add_argument("--lceda-path", default=None, help="显式指定 lceda-pro.exe 路径")
+    p_doc.add_argument("--json", action="store_true", help="输出 JSON")
+    p_doc.set_defaults(func=_cmd_doctor)
+
+    p_chk = sub.add_parser("check", help="只读运行 12 条投板前检查规则")
+    p_chk.add_argument("project", help="工程目录或 .eprj3 文件路径")
+    p_chk.add_argument("--config", default=None, help="自定义 YAML 规则覆盖文件")
+    p_chk.add_argument("--static-only", action="store_true", help="仅使用纯静态规则，不调用 AI 语义标注")
+    p_chk.add_argument("--offline-supply", action="store_true", help="跳过在线立创商城库存查询")
+    p_chk.add_argument("--provider", default=None, help="指定 AI 模型厂商 ID")
+    p_chk.add_argument("--rules", nargs="*", default=None, help="只运行指定规则 ID")
+    p_chk.add_argument("--json", action="store_true", help="输出 JSON")
+    p_chk.add_argument("--output", default=None, help="保存报告至文件")
+    p_chk.set_defaults(func=_cmd_check)
+
+    p_fix = sub.add_parser("fix", help="安全局部修复（默认只输出 diff 预览，传 --apply 才落盘）")
+    p_fix.add_argument("project", help="工程目录或 .eprj3 文件路径")
+    p_fix.add_argument("--apply", action="store_true", help="确认落盘写入工程（默认仅预览）")
+    p_fix.add_argument("--config", default=None, help="自定义 YAML 规则覆盖文件")
+    p_fix.add_argument("--rules", nargs="*", default=None, help="只修复指定规则 ID")
+    p_fix.add_argument("--fix-log", default=None, help="fix_log.json 输出路径")
+    p_fix.add_argument("--no-drc", action="store_true", help="跳过外部 lceda-pro DRC 复跑，仅使用内置复检")
+    p_fix.add_argument("--offline-supply", action="store_true", help="跳过在线立创商城查询")
+    p_fix.add_argument("--lceda-path", default=None, help="显式指定 lceda-pro.exe 路径")
+    p_fix.add_argument("--json", action="store_true", help="输出 JSON")
+    p_fix.set_defaults(func=_cmd_fix)
+
+    p_nl = sub.add_parser("nl-config", help="将自然语言工艺要求转为 YAML 规则覆盖配置")
+    p_nl.add_argument("instruction", help="自然语言要求，如 '四层板，过孔离板边 0.4mm'")
+    p_nl.add_argument("--output", default=None, help="输出 YAML 文件路径")
+    p_nl.add_argument("--provider", default=None, help="指定 AI 模型厂商 ID")
+    p_nl.add_argument("--json", action="store_true", help="输出 JSON")
+    p_nl.set_defaults(func=_cmd_nl_config)
+
+    p_prov = sub.add_parser("providers", help="查看 6 家模型厂商配置并在同一工程上执行兼容性实测")
+    p_prov.add_argument("--verify", default=None, help="指定一个工程路径，跨已配置厂商运行验证并保存记录")
+    p_prov.add_argument("--json", action="store_true", help="输出 JSON")
+    p_prov.set_defaults(func=_cmd_providers)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
