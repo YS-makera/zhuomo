@@ -1,0 +1,117 @@
+"""Base rule contract and RuleEngine orchestrator."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections import Counter
+from typing import Any
+
+from zhuomo.models import BoardSnapshot, CheckReport, Finding, SemanticContext
+
+
+class BaseRule(ABC):
+    """Abstract base class for all 12 pre-production check rules."""
+
+    rule_id: str = ""
+    category: str = ""
+
+    @abstractmethod
+    def check(
+        self,
+        snapshot: BoardSnapshot,
+        rule_cfg: dict[str, Any],
+        semantic: SemanticContext,
+    ) -> list[Finding]:
+        """Run this rule against a normalized BoardSnapshot."""
+
+
+def build_default_rules(supply_client: Any = None) -> list[BaseRule]:
+    """Instantiate all 12 rules in deterministic execution order."""
+    from zhuomo.rules.electrical import (
+        CriticalRefGndRule,
+        DanglingNetRule,
+        DecouplingDistanceRule,
+        PowerTraceWidthRule,
+    )
+    from zhuomo.rules.manufacturing import (
+        BoardOutlineOpenRule,
+        PadSpacingRule,
+        SilkscreenOverlapRule,
+        ViaToEdgeRule,
+    )
+    from zhuomo.rules.supply_chain import (
+        EolPartRule,
+        FootprintMismatchRule,
+        LcscLookupClient,
+        MissingLcscRule,
+        OutOfStockRule,
+    )
+
+    client = supply_client or LcscLookupClient()
+    return [
+        SilkscreenOverlapRule(),
+        ViaToEdgeRule(),
+        PadSpacingRule(),
+        BoardOutlineOpenRule(),
+        MissingLcscRule(client),
+        OutOfStockRule(client),
+        EolPartRule(client),
+        FootprintMismatchRule(client),
+        PowerTraceWidthRule(),
+        DanglingNetRule(),
+        CriticalRefGndRule(),
+        DecouplingDistanceRule(),
+    ]
+
+
+class RuleEngine:
+    """Runs configured inspection rules and aggregates CheckReport."""
+
+    def __init__(self, config: dict[str, Any], rules: list[BaseRule] | None = None, supply_client: Any = None) -> None:
+        self.config = config
+        self.rules = rules if rules is not None else build_default_rules(supply_client=supply_client)
+
+    def run(
+        self,
+        snapshot: BoardSnapshot,
+        semantic: SemanticContext | None = None,
+        only_rules: set[str] | None = None,
+    ) -> CheckReport:
+        sem = semantic or SemanticContext(source="static")
+        rules_cfg = self.config.get("rules", {})
+        all_findings: list[Finding] = []
+        rules_executed: list[str] = []
+
+        for rule in self.rules:
+            if only_rules is not None and rule.rule_id not in only_rules:
+                continue
+            rcfg = dict(rules_cfg.get(rule.rule_id, {}))
+            if not rcfg.get("enabled", True):
+                continue
+            rules_executed.append(rule.rule_id)
+            findings = rule.check(snapshot, rcfg, sem)
+            severity = str(rcfg.get("severity", "warning"))
+            auto_fixable = bool(rcfg.get("auto_fixable", False))
+            for f in findings:
+                f.severity = severity
+                f.category = rule.category
+                f.fixable = auto_fixable
+            all_findings.extend(findings)
+
+        sev_counts = Counter(f.severity for f in all_findings)
+        cat_counts = Counter(f.category for f in all_findings)
+        stats = {
+            "rules_executed": len(rules_executed),
+            "total_findings": len(all_findings),
+            "fixable_findings": sum(1 for f in all_findings if f.fixable),
+            "by_severity": dict(sev_counts),
+            "by_category": dict(cat_counts),
+        }
+
+        return CheckReport(
+            project_path=str(snapshot.project_path),
+            mode=sem.source,
+            findings=all_findings,
+            semantic_context=sem,
+            stats=stats,
+        )

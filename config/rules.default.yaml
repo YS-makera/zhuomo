@@ -1,0 +1,129 @@
+version: 1
+
+safety:
+  default_read_only: true
+  backup_before_write: true
+  verify_untouched_zero_diff: true
+  rollback_on_drc_regression: true
+  skip_on_reroute_required: true
+
+ai:
+  enabled_by_default: true
+  default_provider: "deepseek"
+  timeout_seconds: 60
+
+rules:
+  # --- Manufacturing (4 rules) ---
+  MFG_SILKSCREEN_OVERLAP:
+    enabled: true
+    category: "manufacturing"
+    severity: "warning"
+    auto_fixable: true
+    min_clearance_mm: 0.10
+    shift_step_mm: 0.25
+    max_shift_mm: 2.0
+
+  MFG_VIA_TO_EDGE:
+    enabled: true
+    category: "manufacturing"
+    severity: "error"
+    auto_fixable: true
+    min_distance_mm: 0.30
+    inset_margin_mm: 0.05
+
+  MFG_PAD_SPACING:
+    enabled: true
+    category: "manufacturing"
+    severity: "error"
+    auto_fixable: false
+    min_spacing_mm: 0.30
+
+  MFG_BOARD_OUTLINE_OPEN:
+    enabled: true
+    category: "manufacturing"
+    severity: "error"
+    auto_fixable: true
+    max_gap_mm: 1.0
+    closure_tolerance_mm: 0.01
+
+  # --- Supply Chain (4 rules) ---
+  SUP_MISSING_LCSC:
+    enabled: true
+    category: "supply_chain"
+    severity: "warning"
+    auto_fixable: true
+
+  SUP_OUT_OF_STOCK:
+    enabled: true
+    category: "supply_chain"
+    severity: "error"
+    auto_fixable: false
+    min_stock: 1
+
+  SUP_EOL_PART:
+    enabled: true
+    category: "supply_chain"
+    severity: "error"
+    auto_fixable: false
+
+  SUP_FOOTPRINT_MISMATCH:
+    enabled: true
+    category: "supply_chain"
+    severity: "error"
+    auto_fixable: false
+    size_tolerance_mm: 0.25
+
+  # --- Electrical (4 rules) ---
+  ELEC_POWER_TRACE_WIDTH:
+    enabled: true
+    category: "electrical"
+    severity: "warning"
+    auto_fixable: false
+    default_min_width_mm: 0.50
+    power_net_patterns:
+      - "^VCC"
+      - "^VDD"
+      - "^3V3"
+      - "^5V"
+      - "^12V"
+      - "^VBUS"
+      - "^VBAT"
+      - "^VIN"
+
+  ELEC_DANGLING_NET:
+    enabled: true
+    category: "electrical"
+    severity: "warning"
+    auto_fixable: true
+
+  ELEC_CRITICAL_REF_GND:
+    enabled: true
+    category: "electrical"
+    severity: "warning"
+    auto_fixable: false
+    critical_net_patterns:
+      - "CLK"
+      - "USB"
+      - "D\\+"
+      - "D-"
+      - "DP"
+      - "DM"
+      - "ETH"
+      - "RF"
+      - "HDMI"
+      - "MIPI"
+      - "CAN"
+      - "SPI_CLK"
+    min_ref_coverage: 0.95
+
+  ELEC_DECOUPLING_DISTANCE:
+    enabled: true
+    category: "electrical"
+    severity: "info"
+    auto_fixable: false
+    max_distance_mm: 3.0
+    cap_value_patterns:
+      - "100n"
+      - "0\\.1u"
+      - "10n"
+      - "1u"

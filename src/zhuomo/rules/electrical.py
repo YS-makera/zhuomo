@@ -1,0 +1,293 @@
+"""Electrical inspection rules (4 rules) supporting both AI SemanticContext and static regex fallback."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import defaultdict
+from typing import Any
+
+from shapely.geometry import LineString, Polygon
+from shapely.ops import unary_union
+
+from zhuomo.models import (
+    BoardSnapshot,
+    ComponentInfo,
+    Finding,
+    PadInfo,
+    Point2D,
+    SemanticContext,
+)
+from zhuomo.rules.base import BaseRule
+
+_CONNECT_TOL_MM = 0.05
+
+
+def _compile_patterns(patterns: list[str]) -> list[re.Pattern[str]]:
+    return [re.compile(p, re.IGNORECASE) for p in patterns]
+
+
+def _matches_any(text: str, compiled: list[re.Pattern[str]]) -> bool:
+    return any(p.search(text) for p in compiled)
+
+
+def _point_near(x1: float, y1: float, x2: float, y2: float, tol: float = _CONNECT_TOL_MM) -> bool:
+    return math.hypot(x1 - x2, y1 - y2) <= tol
+
+
+class PowerTraceWidthRule(BaseRule):
+    rule_id = "ELEC_POWER_TRACE_WIDTH"
+    category = "electrical"
+
+    def check(self, snapshot: BoardSnapshot, rule_cfg: dict[str, Any], semantic: SemanticContext) -> list[Finding]:
+        default_min_w = float(rule_cfg.get("default_min_width_mm", 0.50))
+        patterns = _compile_patterns(list(rule_cfg.get("power_net_patterns", [])))
+        ai_rails = {k.upper(): float(v) for k, v in semantic.power_rail_min_width_mm.items()}
+
+        findings: list[Finding] = []
+        for trk in snapshot.tracks:
+            net = trk.net_name.strip()
+            if not net:
+                continue
+            net_upper = net.upper()
+            if net_upper in ai_rails:
+                req_w = ai_rails[net_upper]
+                source = "ai"
+            elif semantic.source == "ai" and ai_rails:
+                if not _matches_any(net, patterns):
+                    continue
+                req_w = default_min_w
+                source = "static_fallback"
+            elif _matches_any(net, patterns):
+                req_w = default_min_w
+                source = "static"
+            else:
+                continue
+
+            if trk.width_mm < req_w - 1e-4:
+                mid_x = (trk.start_x_mm + trk.end_x_mm) / 2.0
+                mid_y = (trk.start_y_mm + trk.end_y_mm) / 2.0
+                findings.append(
+                    Finding(
+                        rule_id=self.rule_id,
+                        category=self.category,
+                        severity="warning",
+                        message=f"电源网络 {net} 走线 {trk.id} 线宽仅 {trk.width_mm:.3f}mm（建议 >= {req_w:.3f}mm）",
+                        coordinates_mm=[Point2D(mid_x, mid_y)],
+                        element_ids=[trk.id],
+                        fixable=False,
+                        suggestion="根据下游芯片载流需求加宽电源走线或改为铺铜",
+                        metadata={"net": net, "width_mm": round(trk.width_mm, 4), "required_mm": req_w, "eval_source": source},
+                    )
+                )
+        return findings
+
+
+class DanglingNetRule(BaseRule):
+    rule_id = "ELEC_DANGLING_NET"
+    category = "electrical"
+
+    def check(self, snapshot: BoardSnapshot, rule_cfg: dict[str, Any], semantic: SemanticContext) -> list[Finding]:
+        findings: list[Finding] = []
+        tracks = snapshot.tracks
+        if not tracks:
+            return findings
+
+        def _is_anchored(x: float, y: float, layer_id: int, self_id: str) -> bool:
+            for pad in snapshot.pads:
+                if pad.layer_id in (layer_id, 12):
+                    if (
+                        abs(x - pad.x_mm) <= pad.width_mm / 2.0 + _CONNECT_TOL_MM
+                        and abs(y - pad.y_mm) <= pad.height_mm / 2.0 + _CONNECT_TOL_MM
+                    ):
+                        return True
+            for via in snapshot.vias:
+                if math.hypot(x - via.x_mm, y - via.y_mm) <= via.diameter_mm / 2.0 + _CONNECT_TOL_MM:
+                    return True
+            for other in tracks:
+                if other.id == self_id or other.layer_id != layer_id:
+                    continue
+                if _point_near(x, y, other.start_x_mm, other.start_y_mm) or _point_near(
+                    x, y, other.end_x_mm, other.end_y_mm
+                ):
+                    return True
+            return False
+
+        for trk in tracks:
+            start_ok = _is_anchored(trk.start_x_mm, trk.start_y_mm, trk.layer_id, trk.id)
+            end_ok = _is_anchored(trk.end_x_mm, trk.end_y_mm, trk.layer_id, trk.id)
+            if not start_ok or not end_ok:
+                dangling_pts: list[Point2D] = []
+                if not start_ok:
+                    dangling_pts.append(Point2D(trk.start_x_mm, trk.start_y_mm))
+                if not end_ok:
+                    dangling_pts.append(Point2D(trk.end_x_mm, trk.end_y_mm))
+                findings.append(
+                    Finding(
+                        rule_id=self.rule_id,
+                        category=self.category,
+                        severity="warning",
+                        message=f"存在悬空走线 {trk.id}（网络: {trk.net_name or '未命名'}），至少一端未连接焊盘、过孔或其它走线",
+                        coordinates_mm=dangling_pts,
+                        element_ids=[trk.id],
+                        fixable=True,
+                        suggestion="删除冗余悬空残线或回到编辑器补全连接",
+                        metadata={"track_id": trk.id, "net": trk.net_name},
+                    )
+                )
+        return findings
+
+
+class CriticalRefGndRule(BaseRule):
+    rule_id = "ELEC_CRITICAL_REF_GND"
+    category = "electrical"
+
+    def check(self, snapshot: BoardSnapshot, rule_cfg: dict[str, Any], semantic: SemanticContext) -> list[Finding]:
+        min_cov = float(rule_cfg.get("min_ref_coverage", 0.95))
+        patterns = _compile_patterns(list(rule_cfg.get("critical_net_patterns", [])))
+
+        if semantic.source == "ai" and semantic.critical_nets:
+            critical_set = {n.upper() for n in semantic.critical_nets}
+            is_critical = lambda net: net.upper() in critical_set
+        else:
+            is_critical = lambda net: _matches_any(net, patterns)
+
+        gnd_polys: list[tuple[int, Polygon]] = []
+        for pour in snapshot.pours:
+            if pour.net_name.upper() in ("GND", "AGND", "DGND", "PGND") and len(pour.points_mm) >= 3:
+                poly = Polygon(pour.points_mm)
+                if not poly.is_valid:
+                    poly = poly.buffer(0)
+                if not poly.is_empty:
+                    gnd_polys.append((pour.layer_id, poly))
+
+        findings: list[Finding] = []
+        for trk in snapshot.tracks:
+            net = trk.net_name.strip()
+            if not net or not is_critical(net):
+                continue
+            line = LineString([(trk.start_x_mm, trk.start_y_mm), (trk.end_x_mm, trk.end_y_mm)])
+            if line.length <= 1e-4:
+                continue
+            ref_geoms = [poly for layer_id, poly in gnd_polys if layer_id != trk.layer_id]
+            if not ref_geoms:
+                if snapshot.pours or snapshot.layer_count >= 4:
+                    mid_x = (trk.start_x_mm + trk.end_x_mm) / 2.0
+                    mid_y = (trk.start_y_mm + trk.end_y_mm) / 2.0
+                    findings.append(
+                        Finding(
+                            rule_id=self.rule_id,
+                            category=self.category,
+                            severity="warning",
+                            message=f"关键信号 {net} 走线 {trk.id} 邻层缺少 GND 参考地平面",
+                            coordinates_mm=[Point2D(mid_x, mid_y)],
+                            element_ids=[trk.id],
+                            fixable=False,
+                            suggestion="为关键信号相邻层补充完整 GND 敷铜并避免跨分割",
+                            metadata={"net": net, "coverage": 0.0, "source": semantic.source},
+                        )
+                    )
+                continue
+
+            ref_union = unary_union(ref_geoms)
+            cov = line.intersection(ref_union).length / line.length
+            if cov < min_cov - 1e-4:
+                mid_x = (trk.start_x_mm + trk.end_x_mm) / 2.0
+                mid_y = (trk.start_y_mm + trk.end_y_mm) / 2.0
+                findings.append(
+                    Finding(
+                        rule_id=self.rule_id,
+                        category=self.category,
+                        severity="warning",
+                        message=f"关键信号 {net} 走线 {trk.id} 参考地覆盖率仅 {cov * 100:.1f}%（要求 >= {min_cov * 100:.0f}%）",
+                        coordinates_mm=[Point2D(mid_x, mid_y)],
+                        element_ids=[trk.id],
+                        fixable=False,
+                        suggestion="调整关键信号路径或补全相邻层 GND 敷铜，避免跨越电源分割槽",
+                        metadata={"net": net, "coverage": round(cov, 4), "source": semantic.source},
+                    )
+                )
+        return findings
+
+
+class DecouplingDistanceRule(BaseRule):
+    rule_id = "ELEC_DECOUPLING_DISTANCE"
+    category = "electrical"
+
+    def check(self, snapshot: BoardSnapshot, rule_cfg: dict[str, Any], semantic: SemanticContext) -> list[Finding]:
+        max_dist = float(rule_cfg.get("max_distance_mm", 3.0))
+        cap_patterns = _compile_patterns(list(rule_cfg.get("cap_value_patterns", [])))
+        power_patterns = _compile_patterns(["^VCC", "^VDD", "^3V3", "^5V", "^1V8", "^1V2", "^VBAT", "^AVDD", "^DVDD"])
+
+        comp_by_des: dict[str, ComponentInfo] = {c.designator: c for c in snapshot.components}
+        pads_by_comp: dict[str, list[PadInfo]] = defaultdict(list)
+        for pad in snapshot.pads:
+            pads_by_comp[pad.component_id].append(pad)
+
+        pairs: list[tuple[ComponentInfo, ComponentInfo]] = []
+        if semantic.source == "ai" and semantic.decoupling_pairs:
+            for cap_des, ic_des in semantic.decoupling_pairs.items():
+                cap = comp_by_des.get(cap_des)
+                ic = comp_by_des.get(ic_des)
+                if cap and ic:
+                    pairs.append((cap, ic))
+        else:
+            ics = [c for c in snapshot.components if c.designator.upper().startswith("U")]
+            caps = [
+                c
+                for c in snapshot.components
+                if c.designator.upper().startswith("C")
+                and (_matches_any(c.value, cap_patterns) or not c.value)
+            ]
+            for cap in caps:
+                cap_pwr_nets = {
+                    p.net_name for p in pads_by_comp.get(cap.id, []) if p.net_name and _matches_any(p.net_name, power_patterns)
+                }
+                if not cap_pwr_nets:
+                    continue
+                best_ic: ComponentInfo | None = None
+                best_d = float("inf")
+                for ic in ics:
+                    ic_pwr_nets = {
+                        p.net_name for p in pads_by_comp.get(ic.id, []) if p.net_name in cap_pwr_nets
+                    }
+                    if not ic_pwr_nets:
+                        continue
+                    d = math.hypot(cap.x_mm - ic.x_mm, cap.y_mm - ic.y_mm)
+                    if d < best_d:
+                        best_d = d
+                        best_ic = ic
+                if best_ic is not None:
+                    pairs.append((cap, best_ic))
+
+        findings: list[Finding] = []
+        for cap, ic in pairs:
+            cap_pads = pads_by_comp.get(cap.id, [])
+            ic_pads = pads_by_comp.get(ic.id, [])
+            min_pair_dist: float | None = None
+            for cp in cap_pads:
+                if not cp.net_name or cp.net_name.upper() in ("GND", "AGND", "DGND"):
+                    continue
+                for ip in ic_pads:
+                    if ip.net_name == cp.net_name:
+                        d = math.hypot(cp.x_mm - ip.x_mm, cp.y_mm - ip.y_mm)
+                        if min_pair_dist is None or d < min_pair_dist:
+                            min_pair_dist = d
+            if min_pair_dist is None:
+                min_pair_dist = math.hypot(cap.x_mm - ic.x_mm, cap.y_mm - ic.y_mm)
+
+            if min_pair_dist > max_dist + 1e-6:
+                findings.append(
+                    Finding(
+                        rule_id=self.rule_id,
+                        category=self.category,
+                        severity="info",
+                        message=f"去耦电容 {cap.designator} 距芯片 {ic.designator} 电源脚 {min_pair_dist:.2f}mm（建议 <= {max_dist:.2f}mm）",
+                        coordinates_mm=[Point2D(cap.x_mm, cap.y_mm)],
+                        element_ids=[cap.id, ic.id],
+                        fixable=False,
+                        suggestion=f"将去耦电容 {cap.designator} 尽量贴近 {ic.designator} 对应电源引脚摆放",
+                        metadata={"cap": cap.designator, "ic": ic.designator, "distance_mm": round(min_pair_dist, 4), "source": semantic.source},
+                    )
+                )
+        return findings
