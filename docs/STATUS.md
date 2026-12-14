@@ -41,6 +41,8 @@ Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact M
 
 可交付性兜底：`check` / `fix` 在「路径不存在」「找不到 `pcb/*.epcb2`」「解析到 0 个图元」三种情况下直接报错退出（退出码非 0），不再像以前那样对空目录输出「未发现问题」；`README.md` 新增「当前状态 Pre-alpha + 已知限制」与「3 分钟验证（不装 EDA、不配 Key）」两节，陌生人按文档三步就能看到真实报告。
 
+对外声明：`README.md` 顶部已加 Pre-alpha 警示（已经能用的 4 项 / 还不能用的 3 项），GitHub 仓库简介前缀加「【开发中 Pre-alpha】」，避免有人按现状安装后误判成成品。
+
 接手方式：读本文件 + `docs/项目日志.md` 顶部 3 条，不要通读历史。
 
 ## 下一步（按优先级）
