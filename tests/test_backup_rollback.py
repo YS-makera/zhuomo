@@ -109,5 +109,66 @@ class BackupAndRollbackTests(unittest.TestCase):
             self.assertTrue(all(op.status == "rolled_back" for op in report.operations))
 
 
+    def test_drc_regression_on_full_five_rule_batch_rolls_back_everything(self) -> None:
+        """立项要求「两次人为制造 DRC 变差」的第二次：五项缺陷一起修时 DRC 恶化，必须整库回滚。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = create_synthetic_eprj3(
+                Path(tmp),
+                GoldenSpec(
+                    name="rb5",
+                    defects=[
+                        {"type": "silkscreen_overlap"},
+                        {"type": "via_to_edge", "clearance_mm": 0.20},
+                        {"type": "board_outline_open", "gap_mm": 0.5},
+                        {"type": "missing_lcsc"},
+                        {"type": "dangling_net"},
+                    ],
+                ),
+            )
+            pcb_file = proj / "pcb" / "PCB1.epcb2"
+            before_bytes = pcb_file.read_bytes()
+
+            calls = {"n": 0}
+
+            def _regressing_drc(_proj_dir: Path) -> dict:
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return {"passed": True, "violationCount": 3}
+                return {"passed": False, "violationCount": 5}
+
+            fixer = FixEngine(self.cfg, supply_client=self.client, drc_runner=_regressing_drc)
+            report = fixer.run(proj, apply=True)
+
+            self.assertEqual(calls["n"], 2)
+            self.assertFalse(report.applied)
+            self.assertTrue(report.rolled_back)
+            self.assertIn("回滚", report.rollback_reason or "")
+            self.assertGreaterEqual(len(report.operations), 5)
+            self.assertTrue(all(op.status == "rolled_back" for op in report.operations))
+            self.assertEqual(pcb_file.read_bytes(), before_bytes)
+
+    def test_confirm_lcsc_fills_supplier_part_when_no_candidate_matches(self) -> None:
+        """立项承诺「查库或确认后补填立创编号」：人工确认的编号必须能覆盖候选并写回。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = create_synthetic_eprj3(
+                Path(tmp),
+                GoldenSpec(name="lcsc_confirm", defects=[{"type": "missing_lcsc"}]),
+            )
+            fixer = FixEngine(self.cfg, supply_client=self.client)
+            report = fixer.run(proj, apply=True, confirmed_lcsc={"R1": "C25744"})
+
+            self.assertTrue(report.applied)
+            filled = [op for op in report.operations if op.rule_id == "SUP_MISSING_LCSC"]
+            self.assertEqual(len(filled), 1)
+            self.assertEqual(filled[0].status, "applied")
+            self.assertEqual(filled[0].after.get("lcsc"), "C25744")
+
+            snap_after = load_project_snapshot(proj)
+            recheck = RuleEngine(self.cfg, supply_client=self.client).run(
+                snap_after, only_rules={"SUP_MISSING_LCSC"}
+            )
+            self.assertEqual(recheck.findings, [])
+
+
 if __name__ == "__main__":
     unittest.main()

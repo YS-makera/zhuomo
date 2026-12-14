@@ -70,8 +70,14 @@ zhuomo nl-config "四层板工艺，过孔离板边按 0.4mm 检查" --output ov
 # 5. 修复预览（dry-run diff，不改文件）
 zhuomo fix path\to\MyBoard
 
-# 6. 确认后执行安全落盘与备份校验
+# 6. 人工确认过的立创编号直接补填（可重复传，缺料查不到时用）
+zhuomo fix path\to\MyBoard --apply --confirm-lcsc R5=C25744 --confirm-lcsc C1=C1525
+
+# 7. 确认后执行安全落盘与备份校验
 zhuomo fix path\to\MyBoard --apply
+
+# 8. 查料接口异常时跳过联网，只跑离线规则（避免每次白等约 10 秒）
+zhuomo check path\to\MyBoard --offline-supply
 ```
 
 ## Agent Skill
@@ -101,7 +107,7 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 已完成代码并在合成工程闭环通过，待真机重载验证 | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通本地 `lceda-pro doctor`，待连接运行中编辑器实测 `PCB_Drc` | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（13 单元测试 + 10 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（16 单元测试 + 10 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 待下载公开工程实测 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 待配置 API Key 后实测 | `zhuomo providers --verify <proj>` |
 

@@ -41,6 +41,20 @@ class CliSmokeTests(unittest.TestCase):
         ids = [r["id"] for r in rows]
         self.assertEqual(ids, ["deepseek", "google", "qwen", "zhipu", "moonshot", "minimax"])
 
+    def test_parse_confirm_lcsc_pairs(self) -> None:
+        """fix --confirm-lcsc 的入参解析：位号统一大写、空白容忍、格式错误立即失败。"""
+        from zhuomo.cli import _parse_lcsc_pairs
+
+        self.assertEqual(
+            _parse_lcsc_pairs(["R5=C25744", " c1 = c123 ", ""]),
+            {"R5": "C25744", "C1": "C123"},
+        )
+        self.assertEqual(_parse_lcsc_pairs(None), {})
+        with self.assertRaises(SystemExit):
+            _parse_lcsc_pairs(["R5C25744"])
+        with self.assertRaises(SystemExit):
+            _parse_lcsc_pairs(["=C25744"])
+
 
 if __name__ == "__main__":
     unittest.main()

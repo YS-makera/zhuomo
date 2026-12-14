@@ -71,6 +71,39 @@ def _make_drc_runner(lceda_path: str | None) -> Any:
     return _run
 
 
+def _parse_lcsc_pairs(items: list[str] | None) -> dict[str, str]:
+    """把重复传入的 `位号=立创编号` 解析成映射，供 fix --confirm-lcsc 使用。"""
+    pairs: dict[str, str] = {}
+    for raw in items or []:
+        text = (raw or "").strip()
+        if not text:
+            continue
+        designator, sep, code = text.partition("=")
+        designator, code = designator.strip(), code.strip().upper()
+        if not sep or not designator or not code:
+            raise SystemExit(f"--confirm-lcsc 需要 `位号=立创编号` 形式，例如 R5=C25744；收到: {text!r}")
+        pairs[designator.upper()] = code
+    return pairs
+
+
+def _emit_env_preflight(lceda_path: str | None) -> None:
+    """只读检查前的环境预检：结果写 stderr，绝不改变退出码。
+
+    检查本身不依赖编辑器，因此连不上也继续跑；这里只把「DRC 联动不可用」提前讲清楚，
+    避免用户跑完才发现需要开客户端。超时压到 4 秒，不让预检拖住只读命令。
+    """
+    try:
+        doc = LcedaCliBridge(executable=lceda_path).doctor(timeout_seconds=4)
+    except Exception:  # noqa: BLE001 - 预检失败绝不该打断正式检查
+        return
+    if doc.get("available") and doc.get("connected"):
+        return
+    reason = doc.get("error") or (
+        "lceda-pro 已找到但未响应 doctor 探测" if doc.get("executable") else "未找到 lceda-pro.exe"
+    )
+    print(f"[预检] 嘉立创 EDA 未连接（{reason}）。只读检查继续；如需 DRC 联动请先启动客户端。", file=sys.stderr)
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     bridge = LcedaCliBridge(executable=args.lceda_path)
     eda_status = bridge.doctor()
@@ -108,6 +141,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
     snapshot = load_project_snapshot(args.project)
     supply_client = LcscLookupClient(enable_network=not args.offline_supply)
 
+    if not getattr(args, "no_doctor", False):
+        _emit_env_preflight(getattr(args, "lceda_path", None))
+
     if args.static_only:
         semantic = build_static_semantic_context(snapshot, cfg)
     else:
@@ -131,11 +167,13 @@ def _cmd_fix(args: argparse.Namespace) -> int:
     drc_runner = None if (args.no_drc or not args.apply) else _make_drc_runner(args.lceda_path)
 
     only_rules = set(args.rules) if args.rules else None
+    confirmed_lcsc = _parse_lcsc_pairs(getattr(args, "confirm_lcsc", None))
     fixer = FixEngine(cfg, supply_client=supply_client, drc_runner=drc_runner)
     report = fixer.run(
         args.project,
         apply=args.apply,
         only_rules=only_rules,
+        confirmed_lcsc=confirmed_lcsc or None,
         fix_log_path=args.fix_log,
     )
     rendered = format_fix_report(report, as_json=args.json)
@@ -210,6 +248,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--rules", nargs="*", default=None, help="只运行指定规则 ID")
     p_chk.add_argument("--json", action="store_true", help="输出 JSON")
     p_chk.add_argument("--output", default=None, help="保存报告至文件")
+    p_chk.add_argument("--lceda-path", default=None, help="显式指定 lceda-pro.exe 路径（用于环境预检）")
+    p_chk.add_argument("--no-doctor", action="store_true", help="跳过执行前的 lceda-pro 环境预检")
     p_chk.set_defaults(func=_cmd_check)
 
     p_fix = sub.add_parser("fix", help="安全局部修复（默认只输出 diff 预览，传 --apply 才落盘）")
@@ -221,6 +261,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_fix.add_argument("--no-drc", action="store_true", help="跳过外部 lceda-pro DRC 复跑，仅使用内置复检")
     p_fix.add_argument("--offline-supply", action="store_true", help="跳过在线立创商城查询")
     p_fix.add_argument("--lceda-path", default=None, help="显式指定 lceda-pro.exe 路径")
+    p_fix.add_argument(
+        "--confirm-lcsc",
+        action="append",
+        metavar="位号=编号",
+        help="人工确认的立创编号补填，可重复传入，如 --confirm-lcsc R5=C25744",
+    )
     p_fix.add_argument("--json", action="store_true", help="输出 JSON")
     p_fix.set_defaults(func=_cmd_fix)
 

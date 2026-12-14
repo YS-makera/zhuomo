@@ -11,7 +11,7 @@
 ## 进度
 
 - 阶段：证据补全期。截止 2027-02-12，内控线 2027-01-25
-- 规模：38 个受控文件、约 4800 行；`rules` / `fixer` / `ai` / `eda` / `reporting` / `cli` 分层
+- 规模：45 个受控文件、约 4470 行；`rules` / `fixer` / `ai` / `eda` / `reporting` / `cli` 分层
 - 实现程度：12 条检查规则、5 类自动修复、5 道安全保险（dry-run / 备份 / 局部退让 / 零差异校验 / DRC 恶化回滚）
 - 远程仓库：公开仓 https://github.com/YS-makera/zhuomo （2026-12-14 建成，首批 14 条提交已推送）
 - 最新提交：以 `git log -1 --oneline` 为准（本文件随提交更新，哈希会自指）；2026-12-14 建仓推送时为 `02d2d1e`
@@ -20,7 +20,7 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 13 tests ... OK
+Ran 16 tests ... OK
 Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
@@ -35,6 +35,10 @@ Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact M
 
 方向与口径：`AGENTS.md` §7 的「大模型不参与判定」已废止，改为「AI 负责语义与决策输入，Python 负责计算与落盘」。旧说法与报名立项原文相反，也与 `electrical.py` 的实际调用链相反（模型的 `power_rail_min_width_mm` 直接当判定阈值）。`README.md` 本来就与立项一致，无需改动。
 
+三处立项欠账已还清：`fix --confirm-lcsc`（人工确认编号补填，端到端实测写回 `C25744`）、`check` 执行前 `lceda-pro` 环境预检（超时压到 4s、`--no-doctor` 可跳过、只写 stderr 不改退出码）、第二个 DRC 变差回滚用例（五项缺陷全量修复时整库回滚）。
+
+根目录补 `LICENSE`（MIT，与 `pyproject.toml` 声明一致），GitHub 侧 License 不再为空。
+
 接手方式：读本文件 + `docs/项目日志.md` 顶部 3 条，不要通读历史。
 
 ## 下一步（按优先级）
@@ -43,8 +47,7 @@ Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact M
 2. 配 1 家 Key（DeepSeek）跑通 `check`，并把 `check` 与 `check --static-only` 的对照数据写进 README —— 这是「AI 不可替代」唯一硬证据
 3. 拿一块真实板子跑一次 `zhuomo check`，结果如实写进 README
 4. 立创开源广场 3 块公开工程只读对照，统计误报
-5. 三处工程欠账：给 `fix` 加 `--confirm-lcsc`、补第二个 DRC 变差回滚用例（立项要求「两次」）、`check` 补一次 `doctor` 探测
-6. 录 5~8 分钟演示视频，终端必须可见
+5. 录 5~8 分钟演示视频，终端必须可见
 
 ## 已知坑
 
@@ -53,7 +56,8 @@ Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact M
 - 供应链规则里的现货/停产是动态数据，查不到时标「未确认」，不许硬判
 - 立创商城接口已失效（返回 `{"code":404,"msg":"The static resource is unavailable..."}`）；`tests/` 全用 `catalog_stub` / `search_stub` 假数据，**测试全绿不代表查料能用**，改这块时别只看绿灯
 - `cli_bridge.search_library_device()` 是死代码，从未被任何地方调用
-- **直连 github.com:443 会间歇性失败**（2026-12-14 17:17 实测 `Failed to connect ... after 21085 ms`，同日 16:00 同一命令却成功）。本机 `127.0.0.1:7897` 有可用代理，push 失败时改用 `git -c http.proxy=http://127.0.0.1:7897 push origin main` 即可；该代理**没有**写进 `.git/config`，以免代理未启动时反而全盘失败
+- **`check` 默认联网查料，每次白等约 10 秒**：接口返回 404 后仍要等 `LcscLookupClient` 超时（实测 10.0s vs `--offline-supply` 0.29s）。修接口前，演示与批量对照一律加 `--offline-supply`
+- 直连 `github.com:443` 可能间歇性失败（2026-12-14 实测：同一命令 16:00 成功、17:17 失败）。push 失败时改走本机代理重试即可；代理端口属本机环境，不写死进 `.git/config`，也不在此留档
 
 ## 禁止触碰
 

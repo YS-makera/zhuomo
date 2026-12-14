@@ -91,8 +91,11 @@ class LcedaCliBridge:
             raise LcedaCliError(f"非预期的 lceda-pro 返回结构: {type(data).__name__}")
         return data
 
-    def doctor(self) -> dict[str, Any]:
-        """Probe local EasyEDA Pro endpoint status via `lceda-pro doctor`."""
+    def doctor(self, timeout_seconds: int = 15) -> dict[str, Any]:
+        """Probe local EasyEDA Pro endpoint status via `lceda-pro doctor`.
+
+        超时由调用方决定：交互命令可放宽，只读检查前的预检应压短，避免拖住主流程。
+        """
         if self.executable is None:
             return {
                 "executable": None,
@@ -101,7 +104,7 @@ class LcedaCliBridge:
                 "error": "lceda-pro.exe not found in PATH, LCEDA_PRO_PATH, or standard install paths",
             }
         try:
-            res = self._run_json(["doctor"], timeout=15)
+            res = self._run_json(["doctor"], timeout=timeout_seconds)
             value = res.get("value") or {}
             return {
                 "executable": str(self.executable),
