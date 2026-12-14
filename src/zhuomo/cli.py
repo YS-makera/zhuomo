@@ -28,6 +28,26 @@ from zhuomo.rules.config import load_rules_config
 from zhuomo.rules.supply_chain import LcscLookupClient
 
 
+def _ensure_utf8_stdio() -> None:
+    """在 Windows 管道重定向下强制 UTF-8 输出。
+
+    Windows 下 stdout 连到管道时会退化成 cp936，父进程按 UTF-8 解码就会抛
+    UnicodeDecodeError（`zhuomo providers --json` 含中文厂商名时必现）。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        encoding = (getattr(stream, "encoding", "") or "").replace("-", "").lower()
+        if encoding != "utf8":
+            try:
+                reconfigure(encoding="utf-8")
+            except (LookupError, OSError):
+                pass
+
+
 def _make_drc_runner(lceda_path: str | None) -> Any:
     bridge = LcedaCliBridge(executable=lceda_path)
     doc = bridge.doctor()
@@ -220,6 +240,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))
