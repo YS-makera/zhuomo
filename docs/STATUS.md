@@ -53,6 +53,7 @@ Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact M
 - 供应链规则里的现货/停产是动态数据，查不到时标「未确认」，不许硬判
 - 立创商城接口已失效（返回 `{"code":404,"msg":"The static resource is unavailable..."}`）；`tests/` 全用 `catalog_stub` / `search_stub` 假数据，**测试全绿不代表查料能用**，改这块时别只看绿灯
 - `cli_bridge.search_library_device()` 是死代码，从未被任何地方调用
+- **直连 github.com:443 会间歇性失败**（2026-12-14 17:17 实测 `Failed to connect ... after 21085 ms`，同日 16:00 同一命令却成功）。本机 `127.0.0.1:7897` 有可用代理，push 失败时改用 `git -c http.proxy=http://127.0.0.1:7897 push origin main` 即可；该代理**没有**写进 `.git/config`，以免代理未启动时反而全盘失败
 
 ## 禁止触碰
 
