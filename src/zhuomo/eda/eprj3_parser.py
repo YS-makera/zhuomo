@@ -159,6 +159,10 @@ def resolve_project_files(project_path: str | Path) -> tuple[Path, Path | None, 
         f for f in project_dir.rglob("*.esch2") if ".zhuomo_backups" not in f.parts
     )
     pcb_file = pcb_files[0] if pcb_files else None
+    if len(pcb_files) > 1:
+        # 真实工程常同时带默认模板 PCB 与实际画的板（如 PCB1 空 / PCB2 有内容）。
+        # 取记录最多（体积最大）的那块，避免默认选到空模板；要精确指定请把 .epcb2 路径直接传给 CLI。
+        pcb_file = max(pcb_files, key=lambda f: f.stat().st_size)
     return project_dir, pcb_file, sch_files
 
 
@@ -231,7 +235,22 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
         if not isinstance(body, dict):
             continue
         if rtype == "LAYER_PHYS":
-            copper_layers.add(int(body.get("layerId", 1)))
+            # 真实 .epcb2 的层号在记录 id 里：["LAYER_PHYS", 3]；合成数据才写在 body.layerId
+            lid = body.get("layerId")
+            if lid is None and rid.startswith("["):
+                try:
+                    arr = json.loads(rid)
+                    if isinstance(arr, list) and len(arr) >= 2:
+                        lid = arr[1]
+                except json.JSONDecodeError:
+                    lid = None
+            try:
+                lid_int = int(lid) if lid is not None else 1
+            except (TypeError, ValueError):
+                lid_int = 1
+            # 铜层 = Top(1) / Bottom(2) / Inner1..Inner32(15..46)
+            if lid_int in (1, 2) or 15 <= lid_int <= 46:
+                copper_layers.add(lid_int)
         elif rtype == "NET":
             net_name = str(body.get("name", ""))
             if not net_name and rid.startswith("["):
@@ -365,14 +384,18 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
         fp_entry = footprints.get(footprint_val)
         if fp_entry:
             for fpad in fp_entry["pads"]:
-                px_local = float(fpad.get("x", 0.0))
-                py_local = float(fpad.get("y", 0.0))
+                dp = fpad.get("defaultPad") if isinstance(fpad.get("defaultPad"), dict) else {}
+                # 真实格式：centerX/centerY + defaultPad{width,height,padType} + num
+                px_local = float(fpad.get("centerX", fpad.get("x", 0.0)))
+                py_local = float(fpad.get("centerY", fpad.get("y", 0.0)))
                 rx, ry = _rotate_xy(px_local, py_local, angle)
-                pw_mil = float(fpad.get("width", 20.0))
-                ph_mil = float(fpad.get("height", 20.0))
+                pw_mil = float(dp.get("width", fpad.get("width", 20.0)))
+                ph_mil = float(dp.get("height", fpad.get("height", 20.0)))
                 if abs(angle % 180.0 - 90.0) < 1e-3:
                     pw_mil, ph_mil = ph_mil, pw_mil
-                pnum = str(fpad.get("number") or fpad.get("padNumber") or fpad.get("id") or "")
+                pnum = str(
+                    fpad.get("num") or fpad.get("number") or fpad.get("padNumber") or fpad.get("id") or ""
+                )
                 plocal_id = str(fpad.get("id") or "")
                 net = (
                     pad_nets.get((rid, pnum))
@@ -391,7 +414,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                         height_mm=mil_to_mm(ph_mil),
                         layer_id=int(fpad.get("layerId") or layer_id),
                         net_name=net,
-                        shape=str(fpad.get("shape") or "RECT"),
+                        shape=str(fpad.get("shape") or dp.get("padType") or "RECT"),
                     )
                 )
 
@@ -402,7 +425,8 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
         if rtype == "PAD":
             cid = str(b.get("componentId") or "")
             comp = comp_map.get(cid)
-            pnum = str(b.get("number") or b.get("padNumber") or rid)
+            dp = b.get("defaultPad") if isinstance(b.get("defaultPad"), dict) else {}
+            pnum = str(b.get("num") or b.get("number") or b.get("padNumber") or rid)
             net = str(b.get("netName") or pad_nets.get((cid, pnum), ""))
             if net:
                 nets.add(net)
@@ -412,26 +436,28 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                     component_id=cid,
                     designator=comp.designator if comp else str(b.get("designator") or ""),
                     pad_number=pnum,
-                    x_mm=mil_to_mm(float(b.get("x", 0.0))),
-                    y_mm=mil_to_mm(float(b.get("y", 0.0))),
-                    width_mm=mil_to_mm(float(b.get("width", 20.0))),
-                    height_mm=mil_to_mm(float(b.get("height", 20.0))),
+                    x_mm=mil_to_mm(float(b.get("centerX", b.get("x", 0.0)))),
+                    y_mm=mil_to_mm(float(b.get("centerY", b.get("y", 0.0)))),
+                    width_mm=mil_to_mm(float(dp.get("width", b.get("width", 20.0)))),
+                    height_mm=mil_to_mm(float(dp.get("height", b.get("height", 20.0)))),
                     layer_id=int(b.get("layerId", 1)),
                     net_name=net,
-                    shape=str(b.get("shape") or "RECT"),
+                    shape=str(b.get("shape") or dp.get("padType") or "RECT"),
                 )
             )
         elif rtype == "VIA":
             net = str(b.get("netName") or "")
             if net:
                 nets.add(net)
-            diam = float(b.get("diameter") or b.get("outerDiameter") or b.get("width") or 24.0)
+            diam = float(
+                b.get("viaDiameter") or b.get("diameter") or b.get("outerDiameter") or b.get("width") or 24.0
+            )
             drill = float(b.get("holeDiameter") or b.get("drill") or 12.0)
             snapshot.vias.append(
                 ViaInfo(
                     id=rid,
-                    x_mm=mil_to_mm(float(b.get("x", 0.0))),
-                    y_mm=mil_to_mm(float(b.get("y", 0.0))),
+                    x_mm=mil_to_mm(float(b.get("centerX", b.get("x", 0.0)))),
+                    y_mm=mil_to_mm(float(b.get("centerY", b.get("y", 0.0)))),
                     diameter_mm=mil_to_mm(diam),
                     drill_mm=mil_to_mm(drill),
                     net_name=net,
@@ -493,7 +519,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                         points_mm=pts,
                     )
                 )
-        elif rtype == "TEXT":
+        elif rtype in ("TEXT", "STRING"):
             layer_id = int(b.get("layerId", 3))
             if layer_id in (3, 4):
                 txt = str(b.get("text") or b.get("value") or "")

@@ -48,6 +48,60 @@ def _ensure_utf8_stdio() -> None:
                 pass
 
 
+def _find_open_session(bridge: LcedaCliBridge, project_dir: Path) -> str | None:
+    """工程若已在编辑器会话里打开，直接复用那个 session。
+
+    真实行为（4.1.78 实测）：同一工程已有窗口在开时，再 `open --path` 得到的新会话只显示
+    Start Page，项目 API 全是 null，DRC 会报「画布内没有相关订阅」。所以先找现成会话。
+    """
+    try:
+        sessions = bridge.list_sessions()
+    except LcedaCliError:
+        return None
+    target = project_dir.resolve()
+    for s in sessions:
+        sid = s.get("sessionId")
+        raw_path = s.get("path")
+        if not sid or not raw_path or s.get("status") != "alive":
+            continue
+        try:
+            sp = Path(str(raw_path)).resolve()
+        except OSError:
+            continue
+        if sp == target or sp.parent == target or sp.stem == target.name:
+            return str(sid)
+    return None
+
+
+def _activate_pcb(bridge: LcedaCliBridge, session_id: str, project_dir: Path) -> None:
+    """把选中的那块 PCB 在当前会话里打开，否则 DRC 没有画布订阅。"""
+    from zhuomo.eda.eprj3_parser import parse_log_file, resolve_project_files
+
+    try:
+        _dir, pcb_file, _sch = resolve_project_files(project_dir)
+    except FileNotFoundError:
+        return
+    if pcb_file is None:
+        return
+    try:
+        doc = parse_log_file(pcb_file).get_primary_doc("PCB")
+        doc_uuid = str(getattr(doc, "uuid", "") or "")
+    except Exception:  # noqa: BLE001 - 激活失败就退回原来的行为
+        doc_uuid = ""
+    if not doc_uuid:
+        return
+    js = (
+        "await eda.dmt_EditorControl.openDocument(%s);"
+        "await new Promise(function(r){ setTimeout(r, 800); });"
+        "const t = await eda.dmt_EditorControl.getSplitScreenTree();"
+        "return (t.tabs||[]).map(function(x){ return x.title; });"
+    ) % json.dumps(doc_uuid)
+    try:
+        bridge.invoke(session_id, js, timeout_ms=30000)
+    except LcedaCliError:
+        pass
+
+
 def _make_drc_runner(lceda_path: str | None) -> Any:
     bridge = LcedaCliBridge(executable=lceda_path)
     doc = bridge.doctor()
@@ -56,13 +110,18 @@ def _make_drc_runner(lceda_path: str | None) -> Any:
 
     def _run(project_dir: Path) -> dict[str, Any]:
         session_id = None
+        opened_by_us = False
         try:
-            session_id = bridge.open_project(project_dir, headless=True)
+            session_id = _find_open_session(bridge, project_dir)
+            if session_id is None:
+                session_id = bridge.open_project(project_dir, headless=True)
+                opened_by_us = True
+            _activate_pcb(bridge, session_id, project_dir)
             return bridge.run_pcb_drc(session_id)
         except LcedaCliError as exc:
             return {"passed": False, "violationCount": -1, "error": str(exc)}
         finally:
-            if session_id:
+            if session_id and opened_by_us:
                 try:
                     bridge.close_session(session_id, destroy=True)
                 except LcedaCliError:
