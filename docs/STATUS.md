@@ -20,7 +20,7 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 19 tests ... OK
+Ran 20 tests ... OK
 Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
@@ -43,15 +43,20 @@ Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact M
 
 对外声明：`README.md` 顶部已加 Pre-alpha 警示（已经能用的 4 项 / 还不能用的 3 项），GitHub 仓库简介前缀加「【开发中 Pre-alpha】」，避免有人按现状安装后误判成成品。
 
+**阶段 2 真机联调（2026-12-15）**：用 EDA 4.1.78 真实创建并带内容（真实库器件 `RES-TH_BD3.0-L9.0-P13.0-D0.6`、4 条走线、过孔、焊盘、丝印文本）的 `.eprj3` 探针工程跑通全链路。修掉真实 `.epcb2` 的 5 类字段差异：`PAD` 用 `centerX/centerY + defaultPad{width,height,padType} + num`、`VIA` 用 `centerX/centerY + viaDiameter`、文本记录类型是 `STRING` 不是 `TEXT`、`LAYER_PHYS` 层号在记录 id 数组里、多 PCB 工程要跳过空模板 `PCB1`。`check` 在该真实板上识别 5 条告警（1 缺编号 + 4 悬空走线）；`fix --apply` 删掉 4 条悬空走线，`fix_log.json` 记录 DRC 前后均 `passed=true, violationCount=0`、未涉及区域零差异通过。
+
+**DRC 联调踩到的坑（已修）**：`lceda-pro open --path <工程.eprj3>` 新开的 session 只显示 Start Page，直接调 `pcb_Drc.check` 报「指定的主题消息在对应的画布内没有相关订阅」。修法：`cli.py` 先 `_find_open_session()` 复用已有 alive 会话，再 `_activate_pcb()` 用 `.epcb2` 的 `DOCHEAD.uuid` 调 `openDocument` 打开选中的 PCB，然后才跑 DRC；本流程创建的会话结束才关闭，复用的会话不关。
+
+**立创商城实时查料仍然失败**：`LcscLookupClient(enable_network=True).find_candidates("C25744")` / `"STM32F103C8T6"` 均返回 `[]`（HTTP 200 但报 404 信封），2 条规则恒「未确认」、「补填编号」恒 `skipped`（需 `--confirm-lcsc` 人工确认）。
+
 接手方式：读本文件 + `docs/项目日志.md` 顶部 3 条，不要通读历史。
 
 ## 下一步（按优先级）
 
 1. **修立创商城查询接口**：`wmsc.lcsc.com/ftps/wm/product/search/global` 现返回 404 信封（2026-12-14 实测），导致供应链 3 条规则在真机恒「未确认」、5 类修复里的「补填立创编号」恒 `skipped`。修不好就如实降级并在 README 写明偏差
 2. 配 1 家 Key（DeepSeek）跑通 `check`，并把 `check` 与 `check --static-only` 的对照数据写进 README —— 这是「AI 不可替代」唯一硬证据
-3. 拿一块真实板子跑一次 `zhuomo check`，结果如实写进 README
-4. 立创开源广场 3 块公开工程只读对照，统计误报
-5. 录 5~8 分钟演示视频，终端必须可见
+3. 立创开源广场 3 块公开工程只读对照，统计误报（真实 `.eprj3` 解析与真机 DRC 已用自建探针工程联调通过）
+4. 录 5~8 分钟演示视频，终端必须可见
 
 ## 已知坑
 
@@ -62,6 +67,8 @@ Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact M
 - `cli_bridge.search_library_device()` 是死代码，从未被任何地方调用
 - **`check` 默认联网查料，每次白等约 10 秒**：接口返回 404 后仍要等 `LcscLookupClient` 超时（实测 10.0s vs `--offline-supply` 0.29s）。修接口前，演示与批量对照一律加 `--offline-supply`
 - 直连 `github.com:443` 可能间歇性失败（2026-12-14 实测：同一命令 16:00 成功、17:17 失败）。push 失败时改走本机代理重试即可；代理端口属本机环境，不写死进 `.git/config`，也不在此留档
+- **真机 DRC 必须先把选中的 PCB 打开**：`lceda-pro open --path` 的 session 默认停在 Start Page，直接调 `pcb_Drc` 会报「画布内没有相关订阅」；同一工程已在别的 session 打开时，新 session 项目 API 全为 null（要复用已有 alive 会话）。`cli.py` 的 `_find_open_session + _activate_pcb` 已处理
+- **真实 `.epcb2` 字段名与合成数据不同**：`centerX/centerY`、`defaultPad`、`num`、`viaDiameter`、文本记录类型是 `STRING`、`LAYER_PHYS` 层号在 id 数组里、多 PCB 时先选体积最大的（跳过空模板 `PCB1`）。写新解析代码时要同时覆盖两种形态
 
 ## 禁止触碰
 
