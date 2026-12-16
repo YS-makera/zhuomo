@@ -20,7 +20,7 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 21 tests ... OK
+Ran 22 tests ... OK
 Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
@@ -42,6 +42,8 @@ Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact M
 可交付性兜底：`check` / `fix` 在「路径不存在」「找不到 `pcb/*.epcb2`」「解析到 0 个图元」三种情况下直接报错退出（退出码非 0），不再像以前那样对空目录输出「未发现问题」；`README.md` 新增「当前状态 Pre-alpha + 已知限制」与「3 分钟验证（不装 EDA、不配 Key）」两节，陌生人按文档三步就能看到真实报告。
 
 解析器补真实覆铜：真实 EDA 的覆铜边框 `path` 是「源数组的数组」（`[[15,15,"L",...]]`），原来只处理扁平数组，导致真板覆铜一律读不到；`_parse_poly_path` 已支持嵌套并加回归测试。实测 555 例程板读回 `pours: 2`（GND 顶层/底层）。
+
+Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `zhuomo skill show`，一条命令把内置 `SKILL.md` 装进宿主 Agent 的 skills 目录（默认 `~/.claude/skills/zhuomo`）；本机已实测装到 `.claude/skills/zhuomo` 与 `.agents/skills/zhuomo` 并被宿主识别。`README.md` 新增「用 Agent 直接使用（推荐方式）」章节，含安装命令、自然语言示例与 Skill 的硬性行为约束。
 
 对外声明：`README.md` 顶部已加 Pre-alpha 警示（已经能用的 4 项 / 还不能用的 3 项），GitHub 仓库简介前缀加「【开发中 Pre-alpha】」，避免有人按现状安装后误判成成品。
 

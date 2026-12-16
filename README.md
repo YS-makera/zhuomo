@@ -42,7 +42,7 @@
 
 ## 环境要求与安装（Windows）
 
-- Windows 10 / 11 + 嘉立创 EDA 专业版客户端（`lceda-pro.exe` V4.1.60+）
+- Windows 10 / 11 + 嘉立创 EDA 专业版客户端（CLI 要求 `lceda-pro.exe` V4.1.60+；我们用 **4.1.78** 实测，PCB/原理图脚本接口需 4.1.70+）
 - Python 3.10+（推荐 Python 3.12）
 
 **方式一：从 GitHub 直接安装（不需要 clone）**
@@ -139,9 +139,42 @@ zhuomo fix path\to\MyBoard --apply
 zhuomo check path\to\MyBoard --offline-supply
 ```
 
-## Agent Skill
+## 用 Agent 直接使用（推荐方式）
 
-Agent Skill 规范文件位于 [skill/SKILL.md](skill/SKILL.md)，规定了宿主 Agent 在调用本工具时必须遵循的 `doctor -> check -> diff 预览 -> 人工确认 -> apply -> 核对 fix_log.json` 流程。
+本项目按 **Agent Skill** 交付：宿主 Agent（Claude Code、DSH、Cursor 等支持 `SKILL.md` 的客户端）加载
+[skill/SKILL.md](skill/SKILL.md) 后，你只要用自然语言提要求，Agent 会自己按
+`doctor → check → diff 预览 → 等你确认 → apply → 核对 fix_log.json` 的顺序调用 `zhuomo` CLI，
+不会跳过确认直接改你的板子。
+
+**一条命令装好 Skill**（先按上面装好 `zhuomo` CLI）：
+
+```powershell
+# 默认装到 ~/.claude/skills/zhuomo
+zhuomo skill install
+
+# 装到其它宿主 Agent 的 skills 目录
+zhuomo skill install --target "$HOME\.agents\skills\zhuomo"
+
+# 只看当前内置的 SKILL.md，不安装
+zhuomo skill show
+```
+
+装完重启（或新开）宿主 Agent 会话即可被识别。之后直接用自然语言，例如：
+
+```text
+帮我检查一下 D:\boards\MyBoard 这块板能不能投板，缺料给替代建议。
+按四层板工艺、过孔离板边 0.4mm 重审一遍，能安全修的先给我出 diff。
+```
+
+Skill 里写死的行为约束（详见 [skill/SKILL.md](skill/SKILL.md)）：
+
+- **先只读后写盘**：`check` 永远先跑，`fix` 默认只给 diff；没有你的明确确认不执行 `--apply`
+- **写前备份、写后校验**：自动备份到 `.zhuomo_backups/`，比对未涉及区域零差异
+- **DRC 变差自动回滚**：复跑报错增加就整库还原，并把原因写进 `fix_log.json`
+- **需要重布线就退让**：不强行绕障，标 `skipped` 并给出精确坐标让你回编辑器处理
+- **不做范围外的事**：不自动布线、不生成原理图、不做 SPICE 仿真
+
+不用 Agent 也可以，下面的 CLI 命令是同一套能力。
 
 ## 运行测试
 
@@ -166,7 +199,7 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 已完成代码；合成工程闭环 + 自建真实 `.eprj3` 探针工程 `fix --apply` 实测通过（删 4 条悬空走线，DRC 前后 0 违规，未涉及区域零差异） | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（21 单元测试 + 10 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（22 单元测试 + 10 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 待下载公开工程实测 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 待配置 API Key 后实测 | `zhuomo providers --verify <proj>` |
 

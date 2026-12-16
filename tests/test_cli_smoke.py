@@ -83,6 +83,18 @@ class CliSmokeTests(unittest.TestCase):
             self.assertIn("读不到任何图元", proc.stderr)
             self.assertNotIn("Traceback", proc.stderr)
 
+    def test_skill_install_copies_manifest(self) -> None:
+        """`zhuomo skill install --target` 必须把 SKILL.md 落到目标目录，供宿主 Agent 加载。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = self._run_cli("skill", "install", "--target", tmp, "--json")
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            info = json.loads(proc.stdout)
+            dest = Path(info["installed"])
+            self.assertTrue(dest.is_file())
+            text = dest.read_text(encoding="utf-8")
+            self.assertIn("name: zhuomo", text)
+            self.assertIn("强制执行顺序", text)
+
 
 if __name__ == "__main__":
     unittest.main()

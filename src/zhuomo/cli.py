@@ -327,6 +327,52 @@ def _cmd_providers(args: argparse.Namespace) -> int:
     return 0
 
 
+SKILL_DIR_NAME = "zhuomo"
+
+
+def _locate_skill_file() -> Path | None:
+    """定位打包好的 SKILL.md：先找仓库内，再找 pip data-files。"""
+    candidates = [
+        Path(__file__).resolve().parents[2] / "skill" / "SKILL.md",
+        Path(sys.prefix) / "share" / "zhuomo" / "skill" / "SKILL.md",
+        Path(sys.base_prefix) / "share" / "zhuomo" / "skill" / "SKILL.md",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _cmd_skill_install(args: argparse.Namespace) -> int:
+    src = _locate_skill_file()
+    if src is None:
+        print(
+            "找不到 skill/SKILL.md：请在仓库内运行，或先用 pip/pipx 正常安装 zhuomo 再试。",
+            file=sys.stderr,
+        )
+        return 2
+    target_dir = Path(args.target).expanduser() if args.target else (Path.home() / ".claude" / "skills" / SKILL_DIR_NAME)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    dest = target_dir / "SKILL.md"
+    dest.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    if args.json:
+        print(json.dumps({"installed": str(dest), "source": str(src)}, ensure_ascii=False, indent=2))
+    else:
+        print(f"已安装 Agent Skill: {dest}")
+        print(f"来源: {src}")
+        print("下一步：重启宿主 Agent 或新开会话让它加载该 Skill；也可用 --target 装到别的 skills 目录。")
+    return 0
+
+
+def _cmd_skill_show(args: argparse.Namespace) -> int:
+    src = _locate_skill_file()
+    if src is None:
+        print("找不到 skill/SKILL.md", file=sys.stderr)
+        return 2
+    print(src.read_text(encoding="utf-8"))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="zhuomo",
@@ -382,6 +428,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_prov.add_argument("--verify", default=None, help="指定一个工程路径，跨已配置厂商运行验证并保存记录")
     p_prov.add_argument("--json", action="store_true", help="输出 JSON")
     p_prov.set_defaults(func=_cmd_providers)
+
+    p_skill = sub.add_parser("skill", help="Agent Skill 安装 / 查看（配合宿主 Agent 直接使用）")
+    skill_sub = p_skill.add_subparsers(dest="skill_command", required=True)
+    p_si = skill_sub.add_parser("install", help="把 SKILL.md 安装到宿主 Agent 的 skills 目录")
+    p_si.add_argument("--target", default=None, help="目标目录，默认 ~/.claude/skills/zhuomo")
+    p_si.add_argument("--json", action="store_true", help="输出 JSON")
+    p_si.set_defaults(func=_cmd_skill_install)
+    p_ss = skill_sub.add_parser("show", help="打印内置 SKILL.md 内容")
+    p_ss.set_defaults(func=_cmd_skill_show)
 
     return parser
 
