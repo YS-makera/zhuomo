@@ -73,6 +73,9 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 - 直连 `github.com:443` 可能间歇性失败（2026-12-14 实测：同一命令 16:00 成功、17:17 失败）。push 失败时改走本机代理重试即可；代理端口属本机环境，不写死进 `.git/config`，也不在此留档
 - **真机 DRC 必须先把选中的 PCB 打开**：`lceda-pro open --path` 的 session 默认停在 Start Page，直接调 `pcb_Drc` 会报「画布内没有相关订阅」；同一工程已在别的 session 打开时，新 session 项目 API 全为 null（要复用已有 alive 会话）。`cli.py` 的 `_find_open_session + _activate_pcb` 已处理
 - **真实 `.epcb2` 字段名与合成数据不同**：`centerX/centerY`、`defaultPad`、`num`、`viaDiameter`、文本记录类型是 `STRING`、`LAYER_PHYS` 层号在 id 数组里、多 PCB 时先选体积最大的（跳过空模板 `PCB1`）。写新解析代码时要同时覆盖两种形态
+- **新建 session 里 PCB 图页会卡在 `notLoaded`**：`openDocument` 返回 `undefined` 也不报错。必须先等 `getReadyState()=='ready'` 且 `getAllPcbsInfo()` 非空再开；还不行就 `lceda-pro stop` + 杀掉全部 `lceda-pro` 进程后重开（残留渲染进程会抢画布）
+- **删/建连线后立刻导网表会读到全空**：要先 `save()` → 关文档 → 重开 → 再导（`sch_ManufactureData.getNetlistFile`）
+- **EDA 会在工程目录生成库缓存文件**（32 位十六进制文件名，约 400 KB）：属运行产物，已在 `.gitignore` 忽略，别误提交
 
 ## 禁止触碰
 
