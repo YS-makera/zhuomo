@@ -40,6 +40,13 @@ def _parse_poly_path(path_data: Any) -> list[tuple[float, float]]:
     """Extract (x_mil, y_mil) vertices from an EasyEDA Pro POLY path array."""
     if not isinstance(path_data, list):
         return []
+    # 真实 EDA 写覆铜边框时 path 是「源数组的数组」：[[15,15,"L",15,1385,...]]；
+    # 合成数据是扁平数组。取第一段子多边形即可满足单块覆铜/板框的面积与点数判断。
+    if path_data and all(isinstance(item, list) for item in path_data):
+        flat: list[Any] = []
+        for sub in path_data:
+            flat.extend(sub)
+        path_data = flat
     nums: list[float] = []
     for item in path_data:
         if isinstance(item, (int, float)):

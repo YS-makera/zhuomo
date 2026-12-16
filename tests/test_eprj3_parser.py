@@ -114,6 +114,38 @@ class Eprj3ParserTests(unittest.TestCase):
             self.assertEqual(len(snap.tracks), 1)
             self.assertEqual(snap.tracks[0].layer_id, 1)
 
+    def test_real_pour_nested_path_is_parsed(self) -> None:
+        """真实 EDA 覆铜边框的 path 是「源数组的数组」，必须能解析出面积多边形。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "pour.eprj3"
+            pcb_dir = Path(tmp) / "pcb"
+            pcb_dir.mkdir(parents=True)
+            records = [
+                format_log_line("DOCHEAD", "", 1, {"docType": "PCB", "uuid": "pcb1"}),
+                format_log_line(
+                    "POUR",
+                    "pour1",
+                    2,
+                    {
+                        "netName": "GND",
+                        "layerId": 1,
+                        "name": "GND_TOP",
+                        "path": [[15, 15, "L", 15, 1385, 1985, 1385, 1985, 15, 15, 15]],
+                        "pourType": {"pourType": "SOLID"},
+                    },
+                ),
+            ]
+            (pcb_dir / "PCB1.epcb2").write_bytes(("\n".join(records) + "\n").encode("utf-8"))
+            proj.write_text(json.dumps({"name": "pour", "format": "folder"}), encoding="utf-8")
+
+            snap = load_project_snapshot(proj)
+            self.assertEqual(len(snap.pours), 1)
+            pour = snap.pours[0]
+            self.assertEqual(pour.net_name, "GND")
+            self.assertEqual(pour.layer_id, 1)
+            self.assertGreaterEqual(len(pour.points_mm), 4)
+            self.assertAlmostEqual(pour.points_mm[0][0], mil_to_mm(15), places=6)
+
 
 if __name__ == "__main__":
     unittest.main()
