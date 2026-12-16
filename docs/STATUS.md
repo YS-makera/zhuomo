@@ -20,7 +20,7 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 22 tests ... OK
+Ran 28 tests ... OK
 Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
@@ -51,25 +51,24 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 
 **DRC 联调踩到的坑（已修）**：`lceda-pro open --path <工程.eprj3>` 新开的 session 只显示 Start Page，直接调 `pcb_Drc.check` 报「指定的主题消息在对应的画布内没有相关订阅」。修法：`cli.py` 先 `_find_open_session()` 复用已有 alive 会话，再 `_activate_pcb()` 用 `.epcb2` 的 `DOCHEAD.uuid` 调 `openDocument` 打开选中的 PCB，然后才跑 DRC；本流程创建的会话结束才关闭，复用的会话不关。
 
-**立创商城实时查料仍然失败**：`LcscLookupClient(enable_network=True).find_candidates("C25744")` / `"STM32F103C8T6"` 均返回 `[]`（HTTP 200 但报 404 信封），2 条规则恒「未确认」、「补填编号」恒 `skipped`（需 `--confirm-lcsc` 人工确认）。
+**立创商城实时查料修复与真板验证（2026-12-16）**：原 `wmsc.lcsc.com/ftps/wm/product/search/global` 返回 404 信封的问题已切换修复：`LcscLookupClient` 主接口改为嘉立创 SMT 搜索 `POST https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList`，主接口未命中时按编号回退 `GET https://wmsc.lcsc.com/ftps/wm/product/detail?productCode=...`；补齐线程安全正/负/搜索缓存、MPN 词干回退、`RuleEngine.run()` 前 `prefetch_parts()` 并发预取与连续 3 次传输异常自动熔断断路器。真板实测：Probe 探针板联网 `check` 耗时 **1.62s**（原 10.0s）；555 呼吸灯板（21 器件）联网 `check` 检出缺货 7 项（`J2`/`LED1`/`LED2`/`Q1`/`U1`/`U2`/`J1`）与停产 6 项（`J2`/`LED1`/`LED2`/`U1`/`U2`/`J1`），正常库存电阻电容 0 误报，并为 `LED1`/`LED2`（→`C19171390`）、`Q1`（→`C2146` 等）、`U1`（→`C6986` 等）、`U2`（→`C725790` 等）给出真实同封装现货替代候选；缺失编号自动补填仅在器件带可检索 MPN/参数值且能匹配同封装现货时生效（如带 `Manufacturer Part=0402WGF1002TCE`、`Footprint=R0402` 的合成夹具 `zhuomo fix` dry-run 自动匹配出 `C25744`、`status=planned`）；像探针板 `R1` 这样无 MPN/阻值仅剩通用封装名时仍安全保持 `skipped`，交由 `--confirm-lcsc` 人工确认。
 
 接手方式：读本文件 + `docs/项目日志.md` 顶部 3 条，不要通读历史。
 
 ## 下一步（按优先级）
 
-1. **修立创商城查询接口**：`wmsc.lcsc.com/ftps/wm/product/search/global` 现返回 404 信封（2026-12-14 实测），导致供应链 3 条规则在真机恒「未确认」、5 类修复里的「补填立创编号」恒 `skipped`。修不好就如实降级并在 README 写明偏差
-2. 配 1 家 Key（DeepSeek）跑通 `check`，并把 `check` 与 `check --static-only` 的对照数据写进 README —— 这是「AI 不可替代」唯一硬证据
-3. 立创开源广场 3 块公开工程只读对照，统计误报（真实 `.eprj3` 解析与真机 DRC 已用自建探针工程联调通过）
-4. 录 5~8 分钟演示视频，终端必须可见
+1. 配 1 家 Key（DeepSeek）跑通 `check`，并把 `check` 与 `check --static-only` 的对照数据写进 README —— 这是「AI 不可替代」唯一硬证据
+2. 立创开源广场 3 块公开工程只读对照，统计误报（真实 `.eprj3` 解析与真机 DRC 已用自建探针工程联调通过）
+3. 录 5~8 分钟演示视频，终端必须可见
 
 ## 已知坑
 
 - `python` 是 Windows 商店占位符，必须 `py -3.12`
 - Windows 管道下 CLI 曾因 cp936 编码崩在读线程，已在 `cli.py` 强制 UTF-8
 - 供应链规则里的现货/停产是动态数据，查不到时标「未确认」，不许硬判
-- 立创商城接口已失效（返回 `{"code":404,"msg":"The static resource is unavailable..."}`）；`tests/` 全用 `catalog_stub` / `search_stub` 假数据，**测试全绿不代表查料能用**，改这块时别只看绿灯
+- 立创商城旧搜索接口已失效（404），现已切至嘉立创 SMT 搜索 + LCSC 详情接口兜底；`tests/` 仍使用 `catalog_stub` / `search_stub` / monkeypatch 离线模拟，**测试全绿不代表外部接口永久不变**，线上接口字段变动仍需定期真机复测
 - `cli_bridge.search_library_device()` 是死代码，从未被任何地方调用
-- **`check` 默认联网查料，每次白等约 10 秒**：接口返回 404 后仍要等 `LcscLookupClient` 超时（实测 10.0s vs `--offline-supply` 0.29s）。修接口前，演示与批量对照一律加 `--offline-supply`
+- **`check` 默认联网查料（含并发预取与断路器）**：Probe 探针板实测 1.62s，555 板（21 器件 + 候选检索）约 29s；若连续 3 次网络错误会自动熔断降级。离线演示或批量对照仍建议加 `--offline-supply`（约 0.26~0.29s）
 - 直连 `github.com:443` 可能间歇性失败（2026-12-14 实测：同一命令 16:00 成功、17:17 失败）。push 失败时改走本机代理重试即可；代理端口属本机环境，不写死进 `.git/config`，也不在此留档
 - **真机 DRC 必须先把选中的 PCB 打开**：`lceda-pro open --path` 的 session 默认停在 Start Page，直接调 `pcb_Drc` 会报「画布内没有相关订阅」；同一工程已在别的 session 打开时，新 session 项目 API 全为 null（要复用已有 alive 会话）。`cli.py` 的 `_find_open_session + _activate_pcb` 已处理
 - **真实 `.epcb2` 字段名与合成数据不同**：`centerX/centerY`、`defaultPad`、`num`、`viaDiameter`、文本记录类型是 `STRING`、`LAYER_PHYS` 层号在 id 数组里、多 PCB 时先选体积最大的（跳过空模板 `PCB1`）。写新解析代码时要同时覆盖两种形态

@@ -69,7 +69,15 @@ class RuleEngine:
 
     def __init__(self, config: dict[str, Any], rules: list[BaseRule] | None = None, supply_client: Any = None) -> None:
         self.config = config
-        self.rules = rules if rules is not None else build_default_rules(supply_client=supply_client)
+        if rules is None:
+            from zhuomo.rules.supply_chain import LcscLookupClient
+
+            client = supply_client or LcscLookupClient()
+            self.supply_client = client
+            self.rules = build_default_rules(supply_client=client)
+        else:
+            self.supply_client = supply_client
+            self.rules = rules
 
     def run(
         self,
@@ -81,6 +89,23 @@ class RuleEngine:
         rules_cfg = self.config.get("rules", {})
         all_findings: list[Finding] = []
         rules_executed: list[str] = []
+
+        enabled_rule_ids = {
+            rule.rule_id
+            for rule in self.rules
+            if (only_rules is None or rule.rule_id in only_rules)
+            and bool(rules_cfg.get(rule.rule_id, {}).get("enabled", True))
+        }
+        supply_lookup_rules = {"SUP_OUT_OF_STOCK", "SUP_EOL_PART", "SUP_FOOTPRINT_MISMATCH"}
+        if (
+            enabled_rule_ids & supply_lookup_rules
+            and self.supply_client is not None
+            and getattr(self.supply_client, "enable_network", False)
+            and hasattr(self.supply_client, "prefetch_parts")
+        ):
+            self.supply_client.prefetch_parts(
+                c.lcsc_part for c in snapshot.components if c.lcsc_part.strip()
+            )
 
         for rule in self.rules:
             if only_rules is not None and rule.rule_id not in only_rules:

@@ -4,8 +4,8 @@
 
 > ⚠️ **开发中（Pre-alpha），功能未完成。当前版本仅供比赛评审查看进度，按现状下载安装可能得不到预期结果。**
 >
-> **已经能用**：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、Agent Skill。
-> **还不能用**：模型语义标注与替代料推荐（需自配 API Key）、立创商城实时查料（接口已失效，只能标「未确认」）。
+> **已经能用**：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、Agent Skill、立创/嘉立创 SMT 实时查料（含 LCSC 详情兜底与自动熔断降级）。
+> **还不能用**：模型语义标注与替代料推荐（需自配 API Key）。
 > **已实测可用（需本机装嘉立创 EDA）**：真机 DRC 联动 —— `lceda-pro doctor` 连通后，`fix --apply` 会在修改前后各跑一次官方 `pcb_Drc.check`。
 > 详细边界见下方「当前状态：Pre-alpha」；想先确认能跑通，按「3 分钟验证」三步走。
 
@@ -75,7 +75,7 @@ $env:DEEPSEEK_API_KEY="your-key"
 
 **已知限制**——都会给出可读提示或明确报错，不会静默给错结论：
 
-- **立创商城实时查料接口已失效**（返回 404）。供应链 3 条规则在真机上只能标「未确认」，「补填立创编号」需用 `--confirm-lcsc` 人工确认；联网查料还会让每次 `check` 白等约 10 秒，建议加 `--offline-supply`
+- **立创商城实时查料已接入免 Key 接口**：`LcscLookupClient` 通过嘉立创 SMT 器件搜索 + 立创详情接口兜底，内置并发预取与失败断路器（连续 3 次网络异常自动降级，避免断网时久等）；离线或批量对照仍可用 `--offline-supply` 跳过联网（详见快速使用第 8 条）
 - **没配模型 Key 时自动降级为静态正则**，报告里会写 `模式: static`；AI 语义标注与替代料推荐不参与，这不代表工具坏了
 - **DRC 联动需要本机装有嘉立创 EDA 专业版且工程已在编辑器打开**（没有客户端时只用内置复检，`fix --apply` 的“DRC 变差回滚”不会触发）；已在 EDA 4.1.78 真实创建的 `.eprj3` 工程上实测通过
 - **传入空目录或非 `.eprj3` 工程会直接报错退出**（退出码非 0），不会再输出“未发现问题”
@@ -135,7 +135,7 @@ zhuomo fix path\to\MyBoard --apply --confirm-lcsc R5=C25744 --confirm-lcsc C1=C1
 # 7. 确认后执行安全落盘与备份校验
 zhuomo fix path\to\MyBoard --apply
 
-# 8. 查料接口异常时跳过联网，只跑离线规则（避免每次白等约 10 秒）
+# 8. 离线环境或批量对照时跳过在线查料
 zhuomo check path\to\MyBoard --offline-supply
 ```
 
@@ -199,7 +199,7 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 已完成代码；合成工程闭环 + 自建真实 `.eprj3` 探针工程 `fix --apply` 实测通过（删 4 条悬空走线，DRC 前后 0 违规，未涉及区域零差异） | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（22 单元测试 + 10 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（28 单元测试 + 10 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 待下载公开工程实测 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 待配置 API Key 后实测 | `zhuomo providers --verify <proj>` |
 

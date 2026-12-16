@@ -29,7 +29,7 @@ py -3.12 run_tests.py
 
 以下四项同时满足才算通过，缺一即未通过：
 
-- 单元测试输出 `Ran 22 tests ... OK`
+- 单元测试输出 `Ran 28 tests ... OK`
 - Golden 基准 `Cases: 10`
 - `Clean-board False Positives: 0`、`Defect Recall: 100.0%`、`All Exact Match: True`
 - 进程退出码 `0`
