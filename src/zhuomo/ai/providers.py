@@ -104,14 +104,20 @@ class OpenAICompatClient:
         if pid not in PROVIDER_REGISTRY:
             raise ProviderError(f"未知模型厂商 '{pid}'，可选值: {', '.join(PROVIDER_REGISTRY)}")
         self.spec = PROVIDER_REGISTRY[pid]
-        self.base_url = (base_url or self.spec.base_url).rstrip("/")
+        self._has_custom_base_url = bool(base_url and base_url.strip())
+        self.base_url = (base_url.strip() if self._has_custom_base_url else self.spec.base_url).rstrip("/")
         self.model = model or os.environ.get("ZHUOMO_MODEL") or self.spec.default_model
-        self.api_key = api_key if api_key is not None else os.environ.get(self.spec.env_var, "")
+        if api_key is not None:
+            self.api_key = api_key
+        elif self._has_custom_base_url and provider_id is None:
+            self.api_key = os.environ.get("ZHUOMO_API_KEY", "")
+        else:
+            self.api_key = os.environ.get(self.spec.env_var, "")
         self.timeout_seconds = timeout_seconds
 
     @property
     def is_configured(self) -> bool:
-        return bool(self.api_key.strip())
+        return bool(self.api_key.strip()) or self._has_custom_base_url
 
     def chat_json(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> dict[str, Any]:
         if not self.is_configured:
@@ -126,13 +132,13 @@ class OpenAICompatClient:
                 {"role": "user", "content": user_prompt},
             ],
         }
+        headers = {"Content-Type": "application/json"}
+        if self.api_key.strip():
+            headers["Authorization"] = f"Bearer {self.api_key.strip()}"
         req = urllib.request.Request(
             url,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-            },
+            headers=headers,
             method="POST",
         )
         try:

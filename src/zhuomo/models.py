@@ -227,7 +227,13 @@ class SemanticContext:
     decoupling_pairs: dict[str, str] = field(default_factory=dict)  # cap_designator -> ic_designator
     power_rail_min_width_mm: dict[str, float] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
-    source: str = "static"  # "ai" or "static"
+    source: str = "static"  # "ai" | "host-agent" | "static"
+    dropped_count: int = 0
+    invalidated_fields: list[str] = field(default_factory=list)
+
+    @property
+    def is_model_driven(self) -> bool:
+        return self.source in ("ai", "host-agent")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -276,16 +282,21 @@ class FixOperation:
 @dataclass
 class CheckReport:
     project_path: str
-    mode: str  # "ai" or "static"
+    mode: str  # "ai", "host-agent", or "static"
     findings: list[Finding] = field(default_factory=list)
     semantic_context: SemanticContext = field(default_factory=SemanticContext)
     drc_summary: dict[str, Any] = field(default_factory=dict)
     stats: dict[str, Any] = field(default_factory=dict)
+    semantic_degraded: bool = False
+    semantic_degraded_reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "project_path": self.project_path,
             "mode": self.mode,
+            "semantic_source": self.semantic_context.source,
+            "semantic_degraded": self.semantic_degraded,
+            "semantic_degraded_reason": self.semantic_degraded_reason,
             "stats": self.stats,
             "semantic_context": self.semantic_context.to_dict(),
             "drc_summary": self.drc_summary,

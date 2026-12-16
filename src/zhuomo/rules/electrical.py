@@ -52,15 +52,15 @@ class PowerTraceWidthRule(BaseRule):
             net_upper = net.upper()
             if net_upper in ai_rails:
                 req_w = ai_rails[net_upper]
-                source = "ai"
-            elif semantic.source == "ai" and ai_rails:
+                source = semantic.source if semantic.is_model_driven else "static"
+            elif semantic.is_model_driven and ai_rails:
                 if not _matches_any(net, patterns):
                     continue
                 req_w = default_min_w
                 source = "static_fallback"
             elif _matches_any(net, patterns):
                 req_w = default_min_w
-                source = "static"
+                source = "static_fallback" if semantic.is_model_driven else "static"
             else:
                 continue
 
@@ -146,7 +146,7 @@ class CriticalRefGndRule(BaseRule):
         min_cov = float(rule_cfg.get("min_ref_coverage", 0.95))
         patterns = _compile_patterns(list(rule_cfg.get("critical_net_patterns", [])))
 
-        if semantic.source == "ai" and semantic.critical_nets:
+        if semantic.is_model_driven and "critical_nets" not in semantic.invalidated_fields:
             critical_set = {n.upper() for n in semantic.critical_nets}
             is_critical = lambda net: net.upper() in critical_set
         else:
@@ -225,7 +225,7 @@ class DecouplingDistanceRule(BaseRule):
             pads_by_comp[pad.component_id].append(pad)
 
         pairs: list[tuple[ComponentInfo, ComponentInfo]] = []
-        if semantic.source == "ai" and semantic.decoupling_pairs:
+        if semantic.is_model_driven and "decoupling_pairs" not in semantic.invalidated_fields:
             for cap_des, ic_des in semantic.decoupling_pairs.items():
                 cap = comp_by_des.get(cap_des)
                 ic = comp_by_des.get(ic_des)

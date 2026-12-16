@@ -18,6 +18,7 @@ from zhuomo.ai.semantic import (
     annotate_circuit_with_ai,
     build_circuit_summary,
     build_static_semantic_context,
+    load_semantic_payload,
 )
 from zhuomo.eda.cli_bridge import LcedaCliBridge, LcedaCliError
 from zhuomo.eda.eprj3_parser import load_project_snapshot
@@ -29,12 +30,12 @@ from zhuomo.rules.supply_chain import LcscLookupClient
 
 
 def _ensure_utf8_stdio() -> None:
-    """在 Windows 管道重定向下强制 UTF-8 输出。
+    """在 Windows 管道重定向下强制 UTF-8 输入输出。
 
-    Windows 下 stdout 连到管道时会退化成 cp936，父进程按 UTF-8 解码就会抛
-    UnicodeDecodeError（`zhuomo providers --json` 含中文厂商名时必现）。
+    Windows 下 stdout/stdin 连到管道时会退化成 cp936，父进程按 UTF-8 读写就会抛
+    编解码错误（`zhuomo providers --json` 或 `zhuomo check --semantic -` 含中文时易触发）。
     """
-    for stream in (sys.stdout, sys.stderr):
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
         if stream is None:
             continue
         reconfigure = getattr(stream, "reconfigure", None)
@@ -236,7 +237,41 @@ def _load_snapshot_checked(project: str | Path) -> Any:
     return snapshot
 
 
+def _cmd_summary(args: argparse.Namespace) -> int:
+    snapshot = _load_snapshot_checked(args.project)
+    summary = build_circuit_summary(snapshot, max_components=args.max_components)
+    if args.json:
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        return 0
+
+    lines = [
+        "# 琢磨 Zhuomo 电路摘要",
+        f"- 层数: {summary['layer_count']} | 网络数: {len(summary['nets'])} | 器件总数: {summary['total_components']} (输出: {len(summary['components'])}, truncated={summary['truncated']})",
+        f"- 网络列表: {', '.join(summary['nets']) if summary['nets'] else '无'}",
+        "",
+        "提示：请加 `--json` 获取完整结构化摘要，供 `zhuomo check --semantic` 使用。",
+    ]
+    print("\n".join(lines))
+    return 0
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
+    semantic_arg = getattr(args, "semantic", None)
+    base_url = getattr(args, "base_url", None)
+    model = getattr(args, "model", None)
+    if semantic_arg is not None:
+        conflicts: list[str] = []
+        if args.static_only:
+            conflicts.append("--static-only")
+        if args.provider:
+            conflicts.append("--provider")
+        if base_url:
+            conflicts.append("--base-url")
+        if model:
+            conflicts.append("--model")
+        if conflicts:
+            raise SystemExit(f"参数冲突：--semantic 不能与 {', '.join(conflicts)} 同时使用。")
+
     cfg = load_rules_config(override_path=args.config)
     snapshot = _load_snapshot_checked(args.project)
     supply_client = LcscLookupClient(enable_network=not args.offline_supply)
@@ -244,10 +279,32 @@ def _cmd_check(args: argparse.Namespace) -> int:
     if not getattr(args, "no_doctor", False):
         _emit_env_preflight(getattr(args, "lceda_path", None))
 
-    if args.static_only:
-        semantic = build_static_semantic_context(snapshot, cfg)
+    if semantic_arg is not None:
+        try:
+            semantic = load_semantic_payload(semantic_arg, snapshot)
+        except (ValueError, OSError) as exc:
+            raise SystemExit(f"加载 --semantic 失败: {exc}") from exc
+        if any(p["configured"] for p in list_providers_status()):
+            semantic.notes.append("已优先使用外部语义输入（host-agent），忽略环境变量密钥")
+    elif args.static_only:
+        semantic = build_static_semantic_context(
+            snapshot,
+            cfg,
+            reason="已显式指定 --static-only，跳过大模型语义标注",
+        )
     else:
-        client = OpenAICompatClient(provider_id=args.provider) if args.provider or cfg.get("ai", {}).get("enabled_by_default", True) else None
+        use_ai = bool(args.provider or base_url or model or cfg.get("ai", {}).get("enabled_by_default", True))
+        if use_ai:
+            try:
+                client: OpenAICompatClient | None = OpenAICompatClient(
+                    provider_id=args.provider,
+                    model=model,
+                    base_url=base_url,
+                )
+            except ProviderError as exc:
+                raise SystemExit(f"模型配置错误: {exc}") from exc
+        else:
+            client = None
         semantic = annotate_circuit_with_ai(snapshot, cfg, client=client)
 
     only_rules = set(args.rules) if args.rules else None
@@ -284,7 +341,11 @@ def _cmd_fix(args: argparse.Namespace) -> int:
 
 def _cmd_nl_config(args: argparse.Namespace) -> int:
     try:
-        client = OpenAICompatClient(provider_id=args.provider)
+        client = OpenAICompatClient(
+            provider_id=args.provider,
+            model=getattr(args, "model", None),
+            base_url=getattr(args, "base_url", None),
+        )
     except ProviderError:
         client = None
     override = generate_nl_override(args.instruction, client=client)
@@ -386,12 +447,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--json", action="store_true", help="输出 JSON")
     p_doc.set_defaults(func=_cmd_doctor)
 
+    p_sum = sub.add_parser("summary", help="导出精简电路摘要（供宿主 Agent 零配置生成语义标注）")
+    p_sum.add_argument("project", help="工程目录或 .eprj3 文件路径")
+    p_sum.add_argument("--max-components", type=int, default=200, help="最多导出的器件数量（默认 200，优先保留 U*/C*）")
+    p_sum.add_argument("--json", action="store_true", help="输出 JSON")
+    p_sum.set_defaults(func=_cmd_summary)
+
     p_chk = sub.add_parser("check", help="只读运行 12 条投板前检查规则")
     p_chk.add_argument("project", help="工程目录或 .eprj3 文件路径")
     p_chk.add_argument("--config", default=None, help="自定义 YAML 规则覆盖文件")
     p_chk.add_argument("--static-only", action="store_true", help="仅使用纯静态规则，不调用 AI 语义标注")
+    p_chk.add_argument("--semantic", default=None, metavar="FILE_OR_DASH", help="传入外部语义标注 JSON 文件路径或 '-' 从 stdin 读取（host-agent 零配置模式）")
     p_chk.add_argument("--offline-supply", action="store_true", help="跳过在线立创商城库存查询")
     p_chk.add_argument("--provider", default=None, help="指定 AI 模型厂商 ID")
+    p_chk.add_argument("--base-url", default=None, help="自定义 OpenAI 兼容端点 Base URL，如 http://127.0.0.1:11434/v1")
+    p_chk.add_argument("--model", default=None, help="覆盖默认模型名称")
     p_chk.add_argument("--rules", nargs="*", default=None, help="只运行指定规则 ID")
     p_chk.add_argument("--json", action="store_true", help="输出 JSON")
     p_chk.add_argument("--output", default=None, help="保存报告至文件")
@@ -421,6 +491,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_nl.add_argument("instruction", help="自然语言要求，如 '四层板，过孔离板边 0.4mm'")
     p_nl.add_argument("--output", default=None, help="输出 YAML 文件路径")
     p_nl.add_argument("--provider", default=None, help="指定 AI 模型厂商 ID")
+    p_nl.add_argument("--base-url", default=None, help="自定义 OpenAI 兼容端点 Base URL")
+    p_nl.add_argument("--model", default=None, help="覆盖默认模型名称")
     p_nl.add_argument("--json", action="store_true", help="输出 JSON")
     p_nl.set_defaults(func=_cmd_nl_config)
 

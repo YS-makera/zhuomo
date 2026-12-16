@@ -133,10 +133,28 @@ class RuleEngine:
             "by_category": dict(cat_counts),
         }
 
+        if sem.source == "static":
+            semantic_degraded = True
+            semantic_degraded_reason = (
+                sem.notes[-1]
+                if sem.notes
+                else "未配置模型密钥或显式使用 --static-only，语义电气规则退化为静态正则/启发式"
+            )
+        elif sem.invalidated_fields:
+            semantic_degraded = True
+            semantic_degraded_reason = (
+                f"部分语义字段全部被护栏过滤，已局部回退为静态规则: {', '.join(sem.invalidated_fields)}"
+            )
+        else:
+            semantic_degraded = False
+            semantic_degraded_reason = ""
+
         return CheckReport(
             project_path=str(snapshot.project_path),
             mode=sem.source,
             findings=all_findings,
             semantic_context=sem,
             stats=stats,
+            semantic_degraded=semantic_degraded,
+            semantic_degraded_reason=semantic_degraded_reason,
         )

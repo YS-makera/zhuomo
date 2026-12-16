@@ -20,7 +20,7 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 28 tests ... OK
+Ran 35 tests ... OK
 Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
@@ -53,11 +53,16 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 
 **立创商城实时查料修复与真板验证（2026-12-16）**：原 `wmsc.lcsc.com/ftps/wm/product/search/global` 返回 404 信封的问题已切换修复：`LcscLookupClient` 主接口改为嘉立创 SMT 搜索 `POST https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList`，主接口未命中时按编号回退 `GET https://wmsc.lcsc.com/ftps/wm/product/detail?productCode=...`；补齐线程安全正/负/搜索缓存、MPN 词干回退、`RuleEngine.run()` 前 `prefetch_parts()` 并发预取与连续 3 次传输异常自动熔断断路器。真板实测：Probe 探针板联网 `check` 耗时 **1.62s**（原 10.0s）；555 呼吸灯板（21 器件）联网 `check` 检出缺货 7 项（`J2`/`LED1`/`LED2`/`Q1`/`U1`/`U2`/`J1`）与停产 6 项（`J2`/`LED1`/`LED2`/`U1`/`U2`/`J1`），正常库存电阻电容 0 误报，并为 `LED1`/`LED2`（→`C19171390`）、`Q1`（→`C2146` 等）、`U1`（→`C6986` 等）、`U2`（→`C725790` 等）给出真实同封装现货替代候选；缺失编号自动补填仅在器件带可检索 MPN/参数值且能匹配同封装现货时生效（如带 `Manufacturer Part=0402WGF1002TCE`、`Footprint=R0402` 的合成夹具 `zhuomo fix` dry-run 自动匹配出 `C25744`、`status=planned`）；像探针板 `R1` 这样无 MPN/阻值仅剩通用封装名时仍安全保持 `skipped`，交由 `--confirm-lcsc` 人工确认。
 
+**零配置宿主 Agent 语义接入落地（提案 07 P0+P1+P2，2026-12-16）**：
+- **P0 显式语义来源与降级可见性**：`CheckReport.to_dict()` 新增 `semantic_source`（`"ai" | "host-agent" | "static"`）、`semantic_degraded`、`semantic_degraded_reason`，Markdown 报告头同步展示语义来源与降级提示，不向 `findings` 注入 `skipped` 条目（保持干净板 0 误报）。
+- **P1 零配置 `summary` + `--semantic` 协议与护栏**：新增 `zhuomo summary <proj> [--max-components 200] [--json]`（按 `U* -> C* -> 其他` 优先级截断并输出 `total_components` / `truncated`）；`zhuomo check --semantic <file | ->` 注入外部语义 JSON 并严格校验冲突（与 `--static-only`/`--provider`/`--base-url`/`--model` 冲突、损坏 JSON、非 dict 均非零退出；环境变量 Key 存在时以 `--semantic` 优先）；`validate_semantic_payload()` 补齐 `known_nets` 对 `power_rail_min_width_mm` 校验、关键网络排除电源/地、去耦电容需以 `C*` 开头且与芯片共享非地网络，全部 3 条语义电气规则已统一认 `"ai"` 与 `"host-agent"` 且尊重模型给出的合法空列表/空对象；`skill/SKILL.md` 已同步零配置执行顺序。
+- **P2 自定义 OpenAI 兼容端点**：`zhuomo check` / `nl-config` 新增 `--base-url` 与 `--model`，`OpenAICompatClient` 支持本地/免鉴权网关（如 Ollama `http://127.0.0.1:11434/v1`）且无 Key 时不发送空 `Authorization` 头。
+
 接手方式：读本文件 + `docs/项目日志.md` 顶部 3 条，不要通读历史。
 
 ## 下一步（按优先级）
 
-1. 配 1 家 Key（DeepSeek）跑通 `check`，并把 `check` 与 `check --static-only` 的对照数据写进 README —— 这是「AI 不可替代」唯一硬证据
+1. 用宿主 Agent（`summary` + `--semantic`）或配置 1 家 Key（DeepSeek）在真实板子上做对照验证，并把结果写进 README —— 完成「AI 不可替代」硬证据
 2. 立创开源广场 3 块公开工程只读对照，统计误报（真实 `.eprj3` 解析与真机 DRC 已用自建探针工程联调通过）
 3. 录 5~8 分钟演示视频，终端必须可见
 

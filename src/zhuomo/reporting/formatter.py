@@ -7,36 +7,65 @@ import json
 from zhuomo.models import CheckReport, FixReport
 
 _SEVERITY_ORDER = {"error": 0, "warning": 1, "info": 2}
+_FIELD_TO_RULE = {
+    "power_rail_min_width_mm": "`ELEC_POWER_TRACE_WIDTH`",
+    "critical_nets": "`ELEC_CRITICAL_REF_GND`",
+    "decoupling_pairs": "`ELEC_DECOUPLING_DISTANCE`",
+}
+_ALL_SEMANTIC_RULES = ("`ELEC_POWER_TRACE_WIDTH`", "`ELEC_CRITICAL_REF_GND`", "`ELEC_DECOUPLING_DISTANCE`")
 
 
 def format_check_report(report: CheckReport, as_json: bool = False) -> str:
     if as_json:
         return json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
 
+    sem = report.semantic_context
     lines: list[str] = [
-        f"# 琢磨 Zhuomo 检查报告",
+        "# 琢磨 Zhuomo 检查报告",
         f"- 工程: `{report.project_path}`",
-        f"- 模式: `{report.mode}` | 规则数: {report.stats.get('rules_executed', 0)} | 命中: {report.stats.get('total_findings', 0)} (可自动修复: {report.stats.get('fixable_findings', 0)})",
-        "",
+        (
+            f"- 模式: `{report.mode}` | 语义来源: `{sem.source}` | 规则数: {report.stats.get('rules_executed', 0)}"
+            f" | 命中: {report.stats.get('total_findings', 0)} (可自动修复: {report.stats.get('fixable_findings', 0)})"
+        ),
     ]
+    if report.semantic_degraded:
+        reason = report.semantic_degraded_reason or "未启用模型语义标注，电气规则退化为静态规则"
+        if sem.source == "static":
+            affected_rules = list(_ALL_SEMANTIC_RULES)
+        else:
+            affected_rules = [
+                _FIELD_TO_RULE[f] for f in sem.invalidated_fields if f in _FIELD_TO_RULE
+            ] or list(_ALL_SEMANTIC_RULES)
+        lines.append(
+            f"- 语义降级提示: {reason}（受影响规则: {' / '.join(affected_rules)}）"
+        )
+    else:
+        summary_line = (
+            f"- 已采纳语义标注: 关键网络 {len(sem.critical_nets)} 条, "
+            f"去耦配对 {len(sem.decoupling_pairs)} 组, "
+            f"电源轨线宽 {len(sem.power_rail_min_width_mm)} 条"
+        )
+        if sem.dropped_count > 0:
+            summary_line += f"（已过滤无效/越界项 {sem.dropped_count} 条）"
+        lines.append(summary_line)
+    lines.append("")
 
     if not report.findings:
         lines.append("未发现问题（0 findings）。")
-        return "\n".join(lines)
+    else:
+        ordered = sorted(report.findings, key=lambda f: _SEVERITY_ORDER.get(f.severity, 9))
+        lines.append("| 级别 | 规则 ID | 可修 | 坐标 (mm) | 说明 |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for f in ordered:
+            coords = ", ".join(f"({p.x_mm:.2f}, {p.y_mm:.2f})" for p in f.coordinates_mm[:2]) or "-"
+            fix_tag = "是" if f.fixable else "否"
+            msg = f.message.replace("|", "\\|")
+            lines.append(f"| {f.severity.upper()} | `{f.rule_id}` | {fix_tag} | {coords} | {msg} |")
 
-    ordered = sorted(report.findings, key=lambda f: _SEVERITY_ORDER.get(f.severity, 9))
-    lines.append("| 级别 | 规则 ID | 可修 | 坐标 (mm) | 说明 |")
-    lines.append("| --- | --- | --- | --- | --- |")
-    for f in ordered:
-        coords = ", ".join(f"({p.x_mm:.2f}, {p.y_mm:.2f})" for p in f.coordinates_mm[:2]) or "-"
-        fix_tag = "是" if f.fixable else "否"
-        msg = f.message.replace("|", "\\|")
-        lines.append(f"| {f.severity.upper()} | `{f.rule_id}` | {fix_tag} | {coords} | {msg} |")
-
-    if report.semantic_context.notes:
+    if sem.notes:
         lines.append("")
         lines.append("说明:")
-        for note in report.semantic_context.notes:
+        for note in sem.notes:
             lines.append(f"- {note}")
 
     return "\n".join(lines)

@@ -4,8 +4,8 @@
 
 > ⚠️ **开发中（Pre-alpha），功能未完成。当前版本仅供比赛评审查看进度，按现状下载安装可能得不到预期结果。**
 >
-> **已经能用**：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、Agent Skill、立创/嘉立创 SMT 实时查料（含 LCSC 详情兜底与自动熔断降级）。
-> **还不能用**：模型语义标注与替代料推荐（需自配 API Key）。
+> **已经能用**：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、Agent Skill（支持 `summary` + `--semantic` 零配置宿主 Agent 语义接入）、立创/嘉立创 SMT 实时查料（含 LCSC 详情兜底与自动熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
+> **待补实测证据**：6 家外部 API 厂商密钥实测与立创开源广场 3 块公开工程对比。
 > **已实测可用（需本机装嘉立创 EDA）**：真机 DRC 联动 —— `lceda-pro doctor` 连通后，`fix --apply` 会在修改前后各跑一次官方 `pcb_Drc.check`。
 > 详细边界见下方「当前状态：Pre-alpha」；想先确认能跑通，按「3 分钟验证」三步走。
 
@@ -76,7 +76,10 @@ $env:DEEPSEEK_API_KEY="your-key"
 **已知限制**——都会给出可读提示或明确报错，不会静默给错结论：
 
 - **立创商城实时查料已接入免 Key 接口**：`LcscLookupClient` 通过嘉立创 SMT 器件搜索 + 立创详情接口兜底，内置并发预取与失败断路器（连续 3 次网络异常自动降级，避免断网时久等）；离线或批量对照仍可用 `--offline-supply` 跳过联网（详见快速使用第 8 条）
-- **没配模型 Key 时自动降级为静态正则**，报告里会写 `模式: static`；AI 语义标注与替代料推荐不参与，这不代表工具坏了
+- **三种语义标注来源**（`semantic_source` 与降级状态 `semantic_degraded` 会在报告头和 JSON 中明确标出）：
+  - `host-agent`（零配置 Skill 模式推荐）：由宿主 Agent 先运行 `zhuomo summary <proj> --json`，推理后再通过 `zhuomo check <proj> --semantic <file | ->` 注入语义，不需额外配置 API Key；注意 `--semantic` 与 `--static-only`、`--provider`、`--base-url`、`--model` 互斥（混用会报错退出），若环境变量里已有 Key 则自动优先采纳 `--semantic`；
+  - `ai`：独立运行时通过 `DEEPSEEK_API_KEY` 等 6 家厂商或 `--base-url` / `--model` 自定义 OpenAI 兼容端点（如本地 Ollama）调用模型；
+  - `static`：未配置密钥或显式传 `--static-only` 时自动降级为静态正则/阈值，报告头明确给出 `语义降级提示`（不代表工具报错）。
 - **DRC 联动需要本机装有嘉立创 EDA 专业版且工程已在编辑器打开**（没有客户端时只用内置复检，`fix --apply` 的“DRC 变差回滚”不会触发）；已在 EDA 4.1.78 真实创建的 `.eprj3` 工程上实测通过
 - **传入空目录或非 `.eprj3` 工程会直接报错退出**（退出码非 0），不会再输出“未发现问题”
 - 仅 Windows 验证过；`python` 是商店占位符的机器请一律用 `py -3.12`
@@ -117,8 +120,13 @@ py -3.12 -m zhuomo fix demo_board --offline-supply --no-drc
 # 1. 检测本地 lceda-pro CLI、Python 依赖与模型 Key 状态
 zhuomo doctor
 
-# 2. 只读检查（开启 AI 语义标注）
+# 2. 只读检查（开启 AI 语义标注 / 自定义端点）
 zhuomo check path\to\MyBoard
+zhuomo check path\to\MyBoard --base-url http://127.0.0.1:11434/v1 --model qwen2.5:7b
+
+# 2b. 零配置宿主 Agent 语义接入（Skill 模式默认路径，免配外部 API Key）
+zhuomo summary path\to\MyBoard --json
+zhuomo check path\to\MyBoard --semantic .tmp_zhuomo_semantic.json --json
 
 # 3. 仅跑纯静态规则对照
 zhuomo check path\to\MyBoard --static-only
@@ -199,7 +207,7 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 已完成代码；合成工程闭环 + 自建真实 `.eprj3` 探针工程 `fix --apply` 实测通过（删 4 条悬空走线，DRC 前后 0 违规，未涉及区域零差异） | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（28 单元测试 + 10 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（35 单元测试 + 10 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 待下载公开工程实测 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 待配置 API Key 后实测 | `zhuomo providers --verify <proj>` |
 
