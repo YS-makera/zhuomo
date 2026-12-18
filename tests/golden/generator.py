@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -221,6 +222,11 @@ def create_synthetic_eprj3(target_dir: Path, spec: GoldenSpec) -> Path:
             add("PAD", "pad_blk_1", {"componentId": "comp_blk", "designator": "J9", "padNumber": "1", "x": mm_to_mil(30.0), "y": mm_to_mil(vy + 0.35), "width": mm_to_mil(0.8), "height": mm_to_mil(0.8), "layerId": 1, "netName": "SIG_X"})
             add("PAD", "pad_blk_2", {"componentId": "comp_blk", "designator": "J9", "padNumber": "2", "x": mm_to_mil(40.0), "y": mm_to_mil(vy + 0.35), "width": mm_to_mil(0.8), "height": mm_to_mil(0.8), "layerId": 1, "netName": "SIG_X"})
 
+    if any(d["type"] == "two_isolated" for d in spec.defects):
+        for n, y in enumerate((12, 14)):
+            add("LINE", f"isolated_{n}", dict(layerId=1, netName="FLOAT_SIG", width=10,
+                startX=mm_to_mil(42), startY=mm_to_mil(y), endX=mm_to_mil(46), endY=mm_to_mil(y)))
+
     dangling_defect = next((d for d in spec.defects if d["type"] == "dangling_net"), None)
     if dangling_defect:
         add(
@@ -298,6 +304,10 @@ def evaluate_golden_suite(workspace: Path) -> dict[str, Any]:
                 "ELEC_DECOUPLING_DISTANCE",
             ],
         ),
+        GoldenSpec("catalog", defects=[{"type": "eol_part"}, {"type": "footprint_mismatch"}],
+                   expected_rules=["SUP_EOL_PART", "SUP_FOOTPRINT_MISMATCH"]),
+        GoldenSpec("two_stubs", defects=[{"type": "two_isolated"}],
+                   expected_rules=["ELEC_DANGLING_NET", "ELEC_DANGLING_NET"]),
     ]
 
     cfg = load_rules_config()
@@ -305,8 +315,16 @@ def evaluate_golden_suite(workspace: Path) -> dict[str, Any]:
     engine = RuleEngine(cfg, supply_client=client)
 
     clean_false_positives = 0
-    total_expected = 0
-    total_detected = 0
+    tp = fp = fn = 0
+    covered = set()
+    labels = json.loads(Path(__file__).with_name("expected.json").read_text(encoding="utf8"))
+    if {sp.name for sp in specs} != set(labels):
+        raise ValueError("Golden 工程与标注不一致")
+
+    def identity(rule, ids, points):
+        coords = sorted((round(x, 3), round(y, 3)) for x, y in points)
+        return rule, tuple(sorted(ids)), tuple(coords)
+
     details: list[dict[str, Any]] = []
 
     for sp in specs:
@@ -319,29 +337,27 @@ def evaluate_golden_suite(workspace: Path) -> dict[str, Any]:
             source="ai",
         )
         rep = engine.run(snap, semantic=sem)
-        found_rules = {f.rule_id for f in rep.findings}
-        exp_set = set(sp.expected_rules)
-
-        if not exp_set:
+        actual = Counter(identity(f.rule_id, f.element_ids, [(p.x_mm, p.y_mm) for p in f.coordinates_mm])
+                         for f in rep.findings)
+        expected = Counter(identity(*label) for label in labels[sp.name])
+        if Counter(k[0] for k in expected.elements()) != Counter(sp.expected_rules):
+            raise ValueError(f"{sp.name} 标注与缺陷清单不一致")
+        covered.update(sp.expected_rules)
+        if not expected:
             clean_false_positives += len(rep.findings)
-        else:
-            total_expected += len(exp_set)
-            total_detected += len(exp_set & found_rules)
+        tp += (actual & expected).total()
+        fp += (actual - expected).total()
+        fn += (expected - actual).total()
+        details.append({"name": sp.name, "pass": actual == expected,
+                        "missing": list((expected - actual).elements()),
+                        "unexpected": list((actual - expected).elements())})
 
-        details.append(
-            {
-                "name": sp.name,
-                "expected": sorted(exp_set),
-                "found": sorted(found_rules),
-                "pass": exp_set == found_rules,
-            }
-        )
-
-    recall = (total_detected / total_expected) if total_expected else 1.0
     return {
-        "cases": len(specs),
+        "cases": len(specs), "covered_rules": len(covered),
+        "tp": tp, "fp": fp, "fn": fn,
         "clean_false_positives": clean_false_positives,
-        "recall": recall,
-        "all_exact_match": all(d["pass"] for d in details),
+        "precision": tp / (tp + fp) if tp + fp else 0.0,
+        "recall": tp / (tp + fn) if tp + fn else 0.0,
+        "all_exact_match": not (fp or fn),
         "details": details,
     }

@@ -13,6 +13,22 @@
 
 AI 提供关键网络、去耦配对与线宽建议，Python 做几何比较、修改预览和写后校验。模型判断仍需工程师复核。
 
+## 先看一块板
+
+运行下方「3 分钟验证」后用浏览器打开 `check.html`。可以点选焊盘附近的告警，按位号搜索，或切换到局部视图。文件自带脚本和板图，可离线阅读。报告含工程名、布局及模型备注，分享前请审阅内容。
+
+已有语义标注时运行 `zhuomo check <工程> --semantic labels.json --offline-supply --html compare.html`。报告在同一份快照上重跑静态电气规则。选「差异」同时查看新增和消失的告警。按规则、图元和位置匹配，未比较同一告警的措辞变化。
+
+### 555 呼吸灯复核 · 2026-12-18
+
+| 实验 | 结果 | 能证明什么 |
+| --- | --- | --- |
+| 原板离线静态检查 | 2 条去耦提示，0 条丝印冲突 | 按真实 LEFT_BOTTOM 锚点计算包围盒，旧算法把锚点当中心产生 18 条疑似冲突 |
+| 固定语义回放 | 3 条去耦提示，多出 C1 → U2，最近同网焊盘距离 10.54 mm | 配对可改变检查范围。U2 的 VCC 与 CE 同网，仍需复核目标脚。未进行独立模型盲测 |
+| 临时副本单点注入 | C1 丝印坐标从 (15,22) 移到 (15,23) mm，冲突 1 → 0 | 4.1.128 原生 DRC 前后 0 违规，非目标有效记录一致，原板哈希未变 |
+
+样例原板在严格格式校验下已有 5 项缺字段；`format validate --lenient true` 前后均为 0 错误、5 警告、1 提示。文字几何按包围盒估算，未验证实际制板效果。
+
 ## 核心能力
 
 ### 1. 12 条投板前检查规则（3 大类）
@@ -95,7 +111,7 @@ py -3.12 -m pip install -e .
 py -3.12 -c "from pathlib import Path; from tests.golden.generator import GoldenSpec, create_synthetic_eprj3; print(create_synthetic_eprj3(Path('demo_board'), GoldenSpec(name='demo', defects=[{'type':'silkscreen_overlap'},{'type':'via_to_edge','clearance_mm':0.2},{'type':'dangling_net'}])))"
 
 # 只读检查：预期命中 3 条
-py -3.12 -m zhuomo check demo_board --static-only --offline-supply --no-doctor
+py -3.12 -m zhuomo check demo_board --static-only --offline-supply --no-doctor --html check.html
 
 # 修复预览：预期给 3 条 planned 操作和前后坐标，不写盘
 py -3.12 -m zhuomo fix demo_board --offline-supply --no-drc
@@ -207,11 +223,13 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板覆盖五类。555 临时副本给 C1 注入丝印冲突，修复后 1 → 0，原生 DRC 前后均为 0。其余四类仍需在当前版本逐项实测 | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（35 单元测试 + 10 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（55 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 待下载公开工程实测 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 待配置 API Key 后实测 | `zhuomo providers --verify <proj>` |
 
 ## 多模型厂商实测记录（待实测填充）
+
+> `providers --verify` 分开记录传输成功和字段校验，附输入摘要哈希。全未通过时返回非零。结果需对照预先标注的任务人工判分，不能仅凭接口 PASS 计入厂商成绩。
 
 > 规则：同一作品版本 + 同一测试样例实测通过方可计数；同一厂商仅计 1 次。
 

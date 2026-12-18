@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -184,6 +185,9 @@ def verify_provider(
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "configured": client.is_configured,
         "ok": False,
+        "transport_ok": False,
+        "scope": "语义接口与字段校验，未评判电路结论正确性",
+        "summary_sha256": hashlib.sha256(json.dumps(summary_payload, sort_keys=True).encode()).hexdigest(),
     }
     if not client.is_configured:
         record["error"] = f"Missing {client.spec.env_var}"
@@ -196,7 +200,18 @@ def verify_provider(
     )
     try:
         res = client.chat_json(sys_prompt, json.dumps(summary_payload, ensure_ascii=False))
-        record["ok"] = True
+        from zhuomo.ai.semantic import validate_semantic_payload
+
+        record["transport_ok"] = True
+        components = {c["designator"]: set(c["nets"]) for c in summary_payload["components"]}
+        ctx = validate_semantic_payload(res, set(summary_payload["nets"]), set(components))
+        invalid_pairs = [cap for cap, ic in ctx.decoupling_pairs.items()
+                         if not ((components.get(cap, set()) & components.get(ic, set()))
+                                 - {"GND", "DGND", "AGND", "PGND", "VSS"})]
+        record["ok"] = not (ctx.invalidated_fields or ctx.dropped_count or invalid_pairs)
+        if not record["ok"]:
+            record["error"] = "语义校验未通过"
+            record["validation"] = dict(notes=ctx.notes, invalid_pairs=invalid_pairs)
         record["duration_ms"] = int((time.monotonic() - t0) * 1000)
         record["response"] = res
     except ProviderError as exc:

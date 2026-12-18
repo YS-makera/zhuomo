@@ -1,0 +1,165 @@
+"""Standalone board viewer. No source paths, external resources or remote requests."""
+from __future__ import annotations
+
+import json
+from collections import Counter
+from html import escape
+
+from zhuomo.models import BoardSnapshot, CheckReport
+
+
+def _board_svg(board):
+    points = [p for outline in board.outlines for p in outline.points_mm]
+    shapes = []
+    for tr in board.tracks:
+        points.extend([(tr.start_x_mm, tr.start_y_mm), (tr.end_x_mm, tr.end_y_mm)])
+        color = "#49ad99" if tr.layer_id == 1 else "#6384db"
+        shapes.append(f'<line x1="{tr.start_x_mm}" y1="{-tr.start_y_mm}" x2="{tr.end_x_mm}" '
+                      f'y2="{-tr.end_y_mm}" stroke="{color}" stroke-width="{tr.width_mm}" opacity=".66"/>')
+    for pad in board.pads:
+        points.append((pad.x_mm, pad.y_mm))
+        radius = min(pad.width_mm, pad.height_mm) / 2 if pad.shape.upper() in ("CIRCLE", "ROUND") else .07
+        shapes.append(f'<rect x="{pad.x_mm-pad.width_mm/2}" y="{-pad.y_mm-pad.height_mm/2}" '
+                      f'width="{pad.width_mm}" height="{pad.height_mm}" rx="{radius}" fill="#f1ce84"/>')
+    for v in board.vias:
+        points.append((v.x_mm, v.y_mm))
+        shapes.append(f'<circle cx="{v.x_mm}" cy="{-v.y_mm}" r="{(v.diameter_mm+v.drill_mm)/4}" '
+                      f'stroke="#e8c787" stroke-width="{(v.diameter_mm-v.drill_mm)/2}" fill="#0a2123"/>')
+    for outline in board.outlines:
+        path = " ".join(f"{x},{-y}" for x, y in outline.points_mm)
+        shapes.append(f'<polyline points="{path}" fill="none" stroke="#a8dacc" stroke-width=".12"/>')
+    for c in board.components:
+        points.append((c.x_mm, c.y_mm))
+        shapes.append(f'<text x="{c.x_mm}" y="{-c.y_mm}" text-anchor="middle" font-size=".84" '
+                      f'fill="white" stroke="#10272b" stroke-width=".24" paint-order="stroke">'
+                      f'{escape(c.designator)}</text>')
+    xs, ys = zip(*(points or [(0, 0), (10, 10)]))
+    w, h = max(1, max(xs)-min(xs)), max(1, max(ys)-min(ys))
+    margin = max(w, h) * .065
+    view = [min(xs)-margin, -max(ys)-margin, w+2*margin, h+2*margin]
+    return " ".join(map(str, view)), "".join(shapes)
+
+
+def render_html(board: BoardSnapshot, report: CheckReport, baseline: CheckReport | None, offline: bool) -> str:
+    def key(f):
+        return f.rule_id, tuple(sorted(f.element_ids)), tuple((p.x_mm, p.y_mm) for p in f.coordinates_mm)
+
+    def row(f, state):
+        return dict(rule=f.rule_id, message=f.message, suggestion=f.suggestion, severity=f.severity,
+                    state=state, fixable=f.fixable, points=[[p.x_mm, -p.y_mm] for p in f.coordinates_mm])
+
+    rows = []
+    prior = Counter(key(f) for f in baseline.findings) if baseline else Counter()
+    for f in report.findings:
+        state = "当前"
+        if baseline and f.category == "electrical":
+            state = "共同" if prior[key(f)] else "仅语义"
+            if prior[key(f)]:
+                prior[key(f)] -= 1
+        rows.append(row(f, state))
+    if baseline:
+        for f in baseline.findings:
+            if prior[key(f)]:
+                rows.append(row(f, "仅静态"))
+                prior[key(f)] -= 1
+    rows.sort(key=lambda r: (r["state"] not in ("仅语义", "仅静态"),
+                             {"error": 0, "warning": 1, "info": 2}.get(r["severity"], 3)))
+    view, svg = _board_svg(board)
+    data = dict(name=board.project_path.name, count=len(report.findings), parts=len(board.components),
+                layers=board.layer_count, mode=report.mode, offline=offline, rows=rows,
+                reason=report.semantic_degraded_reason, notes=report.semantic_context.notes,
+                compared=baseline is not None, rules=report.stats["rules_executed"])
+    payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
+    return _PAGE.replace("@VIEW@", view).replace("@BOARD@", svg).replace("@DATA@", payload)
+
+
+_PAGE = r"""<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>琢磨 · 投板前检查</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f4;color:#173637;font:14px/1.6 "Microsoft YaHei",sans-serif}
+main{max-width:1480px;margin:auto;padding:24px 4vw}header,.bar,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #ccd8d6;padding-bottom:15px}header b{font-size:19px}header i{width:25px;height:25px;background:#007663;transform:rotate(45deg);border:5px double white;border-radius:5px}
+small,footer,.muted{color:#5a7372}small{font-size:12px}header small{margin-left:auto}h1{font-size:clamp(19px,2vw,28px);margin:22px 0 4px}
+.bar{margin-bottom:18px}.bar strong{font-size:21px}.tag{background:#d8eee7;color:#065e50;border-radius:6px;padding:3px 9px}
+section{display:grid;grid-template-columns:1.55fr 1fr;gap:16px}
+article,aside{border-radius:16px;overflow:hidden;background:white;border:1px solid #dbe3e0}
+article{background:#10282a;color:white;display:flex;flex-direction:column}
+nav,footer{padding:13px 18px}nav{justify-content:space-between}
+button,input,select{font:inherit;border:1px solid #cbd9d6;border-radius:7px;padding:6px 10px;background:white;color:inherit;cursor:pointer}
+button:hover{border-color:#14a285}article button{background:#203e40;border:1px solid #446162}
+.canvas{background:radial-gradient(#284345 1px,transparent 1px) 0 0/16px 16px;flex:1;display:grid;min-height:300px}
+svg{width:100%;height:100%;max-height:55vh;align-self:center;stroke-linecap:round}
+footer{font-size:12px;color:#b7ceca;justify-content:space-between}#detail{padding:15px 20px 21px;background:#193537;min-height:120px}
+#detail p{margin:6px 0;color:#c7dfda}#detail small{color:#84ddc4;font-family:Consolas,monospace}
+aside nav{border-bottom:1px solid #dbe3e0}input{width:46%;cursor:text}select{max-width:50%}
+#list{overflow:auto;height:clamp(400px,66vh,760px);padding:6px}
+.item{display:block;width:100%;border:1px solid transparent;border-bottom-color:#e6ece9;text-align:left;padding:12px;overflow-wrap:anywhere}
+.item.active{background:#e8f6f0;border-color:#379c83}.item span{font-size:12px;color:#986018}.item.info span{color:#2f6199}.item.error span{color:#ae3333}
+.item small{display:block;color:#14705d}.pin{cursor:pointer}details{margin:16px 0;background:white;border-radius:12px;padding:14px 18px}
+summary{cursor:pointer;font-weight:bold}#notes{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:850px){section{grid-template-columns:1fr}#list{height:340px}main{padding:14px}.canvas{min-height:230px}}
+</style>
+<main>
+<header><i></i><b>琢磨 Zhuomo</b> / 投板前检查 <small>离线报告　·　只读</small></header>
+<h1 id="project"></h1><div class="bar"><strong id="count"></strong><span id="source" class="tag"></span><span id="meta" class="muted"></span></div>
+<section>
+<article><nav><b>PCB 定位图</b><div><button id="zoom">聚焦选中</button> <button id="reset">全板</button></div></nav>
+<div class="canvas"><svg id="pcb" viewBox="@VIEW@" xmlns="http://www.w3.org/2000/svg">@BOARD@<g id="pins"></g></svg></div>
+<footer><span>● 顶层走线　<span style="color:#92adff">● 其他层</span>　<span style="color:#f1ce84">■ 焊盘</span></span>位置示意 · 单位 mm</footer>
+<div id="detail"><small id="rule"></small><div id="msg"></div><p id="tip"></p></div></article>
+<aside><nav><b id="title"></b><span class="muted" id="delta"></span></nav>
+<nav><input type="search" id="search" placeholder="搜索位号、网络或规则" aria-label="搜索告警">
+<select id="filter" aria-label="筛选"><option value="">全部记录</option><option>差异</option><option>仅语义</option><option>仅静态</option><option>可预览修复</option><option>错误</option><option>警告</option><option>提示</option></select></nav>
+<div id="list"></div></aside></section>
+<details open><summary>检查依据与限制</summary><p id="notes"></p>
+<span class="muted">板图省略覆铜与部分图元，坐标以 EDA 为准。修复需另行预览和确认。告警差异未经人工判定，不能据此计算准确率。本报告未运行原生 DRC。</span></details>
+</main>
+<script>
+const data=@DATA@;
+const el=id=>document.getElementById(id), put=(id,s)=>el(id).textContent=s;
+const box=el('pcb').getAttribute('viewBox').split(' ').map(Number), size=Math.max(box[2],box[3]);
+const labels={warning:'警告',info:'提示',error:'错误'}, diff=r=>r.state.startsWith('仅');
+const total=state=>data.rows.filter(r=>r.state===state).length;
+put('project',data.name);put('count',data.count+' 条当前告警');
+put('source',({static:'静态规则',ai:'模型接口','host-agent':'宿主 Agent'})[data.mode]+(data.reason&&data.compared?' · 局部回退':''));
+put('meta',data.parts+' 颗器件　/　'+data.layers+' 层　/　'+data.rules+' 条规则　/　'+(data.offline?'未联网查料':'已启用联网查料'));
+put('delta',data.compared?'电气对照　仅语义 '+total('仅语义')+'　仅静态 '+total('仅静态'):'无语义对照');
+put('notes',[...new Set([data.reason,...data.notes].filter(Boolean))].join('\n')||'本次检查没有额外备注。');
+let selected,visible=[],zoom=false;
+function select(r,scroll=false){
+ selected=r;
+ const p=r?.points[0], view=zoom&&p?[p[0]-size*.15,p[1]-size*.15,size*.3,size*.3]:box;
+ el('pcb').setAttribute('viewBox',view.join(' '));el('pins').replaceChildren();
+ for(const [i,v] of visible.entries()){
+   const btn=el('list').children[i];btn.classList.toggle('active',r===v);
+   if(scroll&&r===v)btn.scrollIntoView({block:'nearest'});
+   for(const [x,y] of v.points){
+     const pin=document.createElementNS('http://www.w3.org/2000/svg','circle');
+     const radius=Math.max(view[2],view[3])*(v===r ? 0.018:.009);
+     for(const [key,value] of Object.entries({cx:x,cy:y,r:radius,stroke:v===r?'white':'#ffc581',
+       fill:v===r?'#ff6549':'#faad52','fill-opacity':v===r ? 0.85:.35,'stroke-width':radius*.22,class:'pin'}))pin.setAttribute(key,value);
+     pin.onclick=()=>select(v,true);el('pins').append(pin);
+   }
+ }
+ put('rule',r?r.rule+(p?'　X '+p[0].toFixed(2)+'　Y '+(-p[1]).toFixed(2)+' mm':''):'');
+ put('msg',r?r.message:'没有匹配的记录');
+ put('tip',r?(r.state==='仅静态'?'仅静态检查提示，需人工核对。':'')+r.suggestion:'');
+}
+function refresh(){
+ const f=el('filter').value,q=el('search').value.toLowerCase();
+ visible=data.rows.filter(r=>(r.rule+r.message).toLowerCase().includes(q)&&(!f||f===r.state||f===labels[r.severity]||
+ (f==='差异'&&diff(r))||(f==='可预览修复'&&r.fixable)));
+ put('title','检查记录 · '+visible.length);el('list').replaceChildren();
+ for(const [i,r] of visible.entries()){
+   const b=document.createElement('button'), badge=document.createElement('span');
+   b.className='item '+r.severity;badge.textContent=String(i+1).padStart(2,'0')+'　'+labels[r.severity]+'　'+r.state+(r.fixable?'　可预览修复':'');
+   b.append(badge,document.createElement('br'),r.message);
+   b.onclick=()=>select(r);el('list').append(b);
+ }
+ select(visible[0]);
+}
+el('search').oninput=el('filter').onchange=refresh;
+el('zoom').onclick=()=>{zoom=true;select(selected)};el('reset').onclick=()=>{zoom=false;select(selected)};
+refresh();
+</script></html>"""

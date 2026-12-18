@@ -28,6 +28,11 @@ def main() -> int:
     print("\n=== Golden Benchmark Summary ===")
     print(f"Cases: {golden['cases']}")
     print(f"Clean-board False Positives: {golden['clean_false_positives']}")
+    print(f"Instance TP/FP/FN: {golden['tp']}/{golden['fp']}/{golden['fn']} | Rules: {golden['covered_rules']}")
+    print(f"Precision: {golden['precision'] * 100:.1f}%")
+    for detail in golden["details"]:
+        if not detail["pass"]:
+            print(detail)
     print(f"Defect Recall: {golden['recall'] * 100:.1f}%")
     print(f"All Exact Match: {golden['all_exact_match']}")
 

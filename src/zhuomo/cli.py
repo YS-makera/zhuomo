@@ -307,6 +307,18 @@ def _cmd_check(args: argparse.Namespace) -> int:
     only_rules = set(args.rules) if args.rules else None
     engine = RuleEngine(cfg, supply_client=supply_client)
     report = engine.run(snapshot, semantic=semantic, only_rules=only_rules)
+    if args.html:
+        from zhuomo.reporting.html_report import render_html
+
+        target = Path(args.html)
+        if target.suffix.lower() != ".html" or (args.output and Path(args.output).resolve() == target.resolve()):
+            raise SystemExit("--html 请指定独立的 .html 文件")
+        baseline = None
+        if semantic.is_model_driven:
+            electrical = {r.rule_id for r in engine.rules if r.category == "electrical"}
+            baseline = engine.run(snapshot, semantic=build_static_semantic_context(snapshot, cfg),
+                                  only_rules=electrical if only_rules is None else electrical & only_rules)
+        target.write_text(render_html(snapshot, report, baseline, args.offline_supply), encoding="utf-8")
     rendered = format_check_report(report, as_json=args.json)
 
     if args.output:
@@ -374,7 +386,7 @@ def _cmd_providers(args: argparse.Namespace) -> int:
             for r in results:
                 st = "PASS" if r.get("ok") else f"SKIP/FAIL ({r.get('error', '')})"
                 print(f"| `{r['provider']}` | {r['display_name']} | `{r['model']}` | {st} | {r.get('duration_ms', '-')} |")
-        return 0
+        return 0 if any(r["ok"] for r in results) else 1
 
     if args.json:
         print(json.dumps(statuses, indent=2, ensure_ascii=False))
@@ -462,6 +474,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--base-url", default=None, help="自定义 OpenAI 兼容端点 Base URL，如 http://127.0.0.1:11434/v1")
     p_chk.add_argument("--model", default=None, help="覆盖默认模型名称")
     p_chk.add_argument("--rules", nargs="*", default=None, help="只运行指定规则 ID")
+    p_chk.add_argument("--html", metavar="FILE", help="另存离线交互板图与电气告警对照报告")
     p_chk.add_argument("--json", action="store_true", help="输出 JSON")
     p_chk.add_argument("--output", default=None, help="保存报告至文件")
     p_chk.add_argument("--lceda-path", default=None, help="显式指定 lceda-pro.exe 路径（用于环境预检）")

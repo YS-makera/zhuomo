@@ -24,6 +24,7 @@ description: "琢磨 Zhuomo：面向嘉立创 EDA 专业版（lceda-pro CLI + .e
 3. **只读检查（绝不先写盘；零配置宿主 Agent 语义模式优先）**：
    以 Skill 形态运行时，**禁止向用户索要外部 API Key**：请直接按下一节「语义标注接口」先调用 `zhuomo summary <工程路径> --json`，用宿主 Agent 自身推理生成语义 JSON 并通过 `--semantic` 传给 `zhuomo check`。
    - 检查返回 JSON 中的 `semantic_source` 与 `semantic_degraded`；若发生 `semantic_degraded: true`，须向用户说明原因。
+   - 需要板图时加 `--html check.html`。先看「差异」中的仅静态记录，逐项解释被省略的风险，不把告警减少等同误报减少。三个语义字段均应给出，未知时标注局限，不编造结论。
    - 按 `ERROR -> WARNING -> INFO` 分组向用户解读问题与坐标。
    - 对缺货/停产/缺编号器件，结合返回 `metadata.candidates` 与电路上下文给出替代料建议与取舍说明（如耐压、精度、基础库优先）。
 4. **修复预览（Dry-run diff）**：

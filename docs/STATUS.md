@@ -20,11 +20,11 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 35 tests ... OK
-Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
+Ran 55 tests ... OK
+Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
-改动前后都要复核这组数字，掉一项就算回归。
+以本页 2026-12-18 实测为当前基线，覆盖原 35 项和 10 个用例。交互报告入口为 check --html。providers 验证只证明字段与连接可用，需另做独立判分。
 
 ## 已完成
 

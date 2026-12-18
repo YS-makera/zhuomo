@@ -1,0 +1,31 @@
+{
+  "clean_2layer": [],
+  "clean_4layer_12parts": [],
+  "boundary_via_029": [["MFG_VIA_TO_EDGE", ["via_edge_1"], [[35, 0.59]]]],
+  "boundary_via_030": [],
+  "boundary_via_031": [],
+  "boundary_pad_029": [["MFG_PAD_SPACING", ["pad_sp_a", "pad_sp_b"], [[15.645, 34]]]],
+  "boundary_pad_030": [],
+  "boundary_pad_031": [],
+  "mixed_defects_5": [
+    ["MFG_SILKSCREEN_OVERLAP", ["comp_r1e1", "pad_r1_1"], [[10, 10]]],
+    ["MFG_VIA_TO_EDGE", ["via_edge_1"], [[35, 0.5]]],
+    ["MFG_BOARD_OUTLINE_OPEN", ["out0000000000001", "out0000000000002", "out0000000000003", "out0000000000004"], [[49.5, 0], [50, 0]]],
+    ["SUP_MISSING_LCSC", ["comp_r1"], [[10, 10]]],
+    ["ELEC_DANGLING_NET", ["trk_dangling_1"], [[42, 10], [46, 10]]]
+  ],
+  "supply_and_elec_defects": [
+    ["SUP_OUT_OF_STOCK", ["comp_r1"], [[10, 10]]],
+    ["ELEC_POWER_TRACE_WIDTH", ["trk_vcc_1"], [[17.5, 15]]],
+    ["ELEC_CRITICAL_REF_GND", ["trk_usb_1"], [[33.5, 20]]],
+    ["ELEC_DECOUPLING_DISTANCE", ["comp_c1", "comp_u1"], [[25, 26]]]
+  ],
+  "catalog": [
+    ["SUP_EOL_PART", ["comp_r1"], [[10, 10]]],
+    ["SUP_FOOTPRINT_MISMATCH", ["comp_r1"], [[10, 10]]]
+  ],
+  "two_stubs": [
+    ["ELEC_DANGLING_NET", ["isolated_0"], [[42, 12], [46, 12]]],
+    ["ELEC_DANGLING_NET", ["isolated_1"], [[42, 14], [46, 14]]]
+  ]
+}
