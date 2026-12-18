@@ -6,7 +6,7 @@ import json
 import math
 import os
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from tempfile import NamedTemporaryFile
 from pathlib import Path
 from typing import Any, Callable
@@ -92,26 +92,81 @@ def _checked_drc(runner: DrcRunner, project: Path) -> dict[str, Any]:
             or not isinstance(items, list) or len(items) != count
             or any(not isinstance(item, dict) or not item for item in items)):
         raise ValueError(f"DRC 结果无效: {result.get('error') or result}")
+    for item in items:
+        for field in ("minDistance", "clearance"):
+            value = item.get(field)
+            if value is not None and (type(value) not in (float, int) or not math.isfinite(value)):
+                raise ValueError(f"DRC {field} 必须是有限数值，收到 {value!r}")
     return result
 
 
-# 违规身份只由「哪条规则、哪两个对象、哪些层」决定。位置、全局序号、描述、间隙数值
-# 都是同一违规的呈现细节：修好一条过孔内移会让它自己的其它违规位置一起漂移，
-# 若把 position 计入身份，会把「修好了」判成「出现了新违规」而整库回滚。
-_VIOLATION_IDENTITY_FIELDS = ("ruleName", "errorType", "layerIds", "obj1", "obj1Type", "obj2", "obj2Type")
+# A move can change position, text and result order without changing the objects.
+# Some runners additionally identify the associated nets.
+_VIOLATION_IDENTITY_FIELDS = (
+    "ruleName", "errorType", "layerIds", "obj1", "obj1Type", "obj2", "obj2Type",
+    "net", "netName", "net1", "net2", "netName1", "netName2",
+)
+
+
+def _violation_identity(item: dict[str, Any]) -> str:
+    detail = {key: item[key] for key in _VIOLATION_IDENTITY_FIELDS if item.get(key) is not None}
+    if isinstance(detail.get("layerIds"), list):
+        detail["layerIds"] = sorted(detail["layerIds"], key=str)
+    return json.dumps(detail, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
 
 def _violations(result: dict[str, Any]) -> Counter[str]:
-    """按对象身份统计违规（保留重复计数），忽略位置/序号等易漂移字段。"""
-    identities = Counter()
+    return Counter(_violation_identity(item) for item in result.get("violations", []))
+
+
+def _severity_groups(result: dict[str, Any]):
+    """Compare only like measurements. Larger scores mean worse clearance."""
+    groups = defaultdict(list)
     for item in result.get("violations", []):
-        if not isinstance(item, dict):
-            continue
-        detail = {key: item.get(key) for key in _VIOLATION_IDENTITY_FIELDS}
-        if isinstance(detail.get("layerIds"), list):
-            detail["layerIds"] = sorted(detail["layerIds"], key=str)
-        identities[json.dumps(detail, sort_keys=True, default=str)] += 1
-    return identities
+        actual, required = item.get("minDistance"), item.get("clearance")
+        key = (_violation_identity(item), actual is not None, required is not None)
+        if actual is None and required is None:
+            score = 0  # Counts only, no spacing data for this rule.
+        elif actual is None:
+            score = required
+        elif required is None:
+            score = -actual
+        else:
+            score = required - actual
+        groups[key].append((score, item))
+    return groups
+
+
+def _metric_label(item: dict[str, Any], field: str) -> str:
+    value = item.get(field)
+    return "未提供" if value is None else f"{value:.10g}"
+
+
+def _check_drc_change(before: dict[str, Any], after: dict[str, Any]) -> None:
+    """Reject new violations or a worse spacing deficit, even with fewer total findings."""
+    counts = f"({before['violationCount']} → {after['violationCount']})"
+    added = _violations(after) - _violations(before)
+    if added:
+        raise ValueError(f"DRC 恶化 {counts}，新增或变更 {sum(added.values())} 条违规，首项 {next(iter(added))}")
+    # Internal checks have counts only.
+    if after["violationCount"] > before["violationCount"] or (before["passed"] and not after["passed"]):
+        raise ValueError(f"DRC 恶化 {counts}")
+
+    previous = _severity_groups(before)
+    for key, current in _severity_groups(after).items():
+        prior = previous.get(key, [])
+        if len(current) > len(prior):
+            raise ValueError(f"DRC 间距字段变化，无法核对 {counts}，请复核 {key[0]}")
+        # Pair worst to worst so input order and duplicate violations cannot hide a regression.
+        prior.sort(key=lambda pair: pair[0], reverse=True)
+        current.sort(key=lambda pair: pair[0], reverse=True)
+        for (old_score, old), (new_score, new) in zip(prior, current):
+            if new_score > old_score + 1e-9:
+                raise ValueError(
+                    f"DRC 间距恶化 {counts}，{key[0]}，"
+                    f"minDistance {_metric_label(old, 'minDistance')} → {_metric_label(new, 'minDistance')}，"
+                    f"clearance {_metric_label(old, 'clearance')} → {_metric_label(new, 'clearance')}"
+                )
 
 
 class FixEngine:
@@ -470,6 +525,16 @@ class FixEngine:
             after_snap = load_project_snapshot(project)
             if after_snap.pcb_file != pcb:
                 raise ValueError("复检所选 PCB 已变化")
+            # Native DRC may omit nets. A move must preserve both the via and its tracks.
+            if any(op.action == "move_via_inward" and op.status == "planned" for op in operations):
+                nets = {("VIA", v.id): v.net_name for v in after_snap.vias}
+                nets.update({("LINE", t.id): t.net_name for t in after_snap.tracks})
+                for rec in new_records:
+                    key = rec.type, rec.id
+                    if rec.type in ("VIA", "LINE") and not rec.deleted:
+                        expected = active[key].body.get("netName") or ""
+                        if nets.get(key) != expected:
+                            raise ValueError(f"{rec.type} {rec.id} 网络变化：{expected} → {nets.get(key, '图元缺失')}")
             after = engine.run(after_snap, semantic=semantic, only_rules=only_rules)
             for op in operations:
                 if op.status != "planned":
@@ -499,11 +564,7 @@ class FixEngine:
             else:
                 count = sum(f.severity == "error" for f in after.findings)
                 drc_after = dict(passed=count == 0, violationCount=count, source="internal_recheck")
-            added = _violations(drc_after) - _violations(drc_before)
-            if (added
-                    or drc_after["violationCount"] > drc_before["violationCount"]
-                    or (drc_before["passed"] and not drc_after["passed"])):
-                raise ValueError(f"DRC 恶化 ({drc_before['violationCount']} → {drc_after['violationCount']})，新增或变化 {sum(added.values())} 条明细")
+            _check_drc_change(drc_before, drc_after)
             if pcb.read_bytes() != candidate:
                 raise ValueError("复检期间 PCB 被其他程序修改")
         except Exception as exc:

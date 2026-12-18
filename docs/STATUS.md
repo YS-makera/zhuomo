@@ -20,13 +20,15 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 101 tests ... OK
+Ran 109 tests ... OK
 Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
 以本页 2026-12-18 实测为当前基线，覆盖原 35 项和 10 个用例。交互报告入口为 check --html。providers 验证只证明字段与连接可用，需另做独立判分。
 
 ## 已完成
+
+**2026-12-18 DRC 专项复核**。以下旧记录中的完整字段比较和只比身份均已被本次逻辑替代。当前先匹配对象、规则、层、网络与重复次数，再比较同组间距不足量。坐标漂移不触发回滚，移动过孔和关联走线还会重读核对网络。非零原生 DRC 用 555 三个临时副本验证，违规均为 13 条，3 → 1 mil 拒绝，3 → 4 mil 保留改善。间距要求为 5.9843 mil。学习仓 `docs/verify_drc_555.py` 可复现。过孔自动内移与逐字节回滚由合成测试覆盖，三副本实验只核验原生明细与比较逻辑。
 
 **2026-12-18 语义复核**。恢复数字及电源域后缀，保留复合脚名。按解析后的网络和实际脚号去重，冲突整组转人工。多单元按 PART 隔离，原理图按器件和符号 UUID 补齐，命名冲突保持未知。555 离线三组告警数 2 / 3 / 1，Macropad 的 V33 阈值多检出 10 条线宽告警。多单元验证为合成样例，待真实多单元板。
 
@@ -53,7 +55,7 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 
 对外声明：`README.md` 顶部已加 Pre-alpha 警示（已经能用的 4 项 / 还不能用的 3 项），GitHub 仓库简介前缀加「【开发中 Pre-alpha】」，避免有人按现状安装后误判成成品。
 
-**2026-12-18 复审 GPT 修复（2 提交）后追加 1 处修正**：`_violations()` 原先用完整明细（含 `position`、`globalIndex`、`clearance`、`description`）当违规身份，导致「过孔内移修好一条违规、它自己的其它违规位置随之漂移」被判成 *DRC 恶化 (1 → 1)，新增或变化 1 条明细* 并整库回滚——修好了却回滚。现改为**按对象身份比对**（`ruleName/errorType/layerIds/obj1/obj1Type/obj2/obj2Type`），位置、序号、描述、间隙视为同一违规的呈现细节；换对象/换规则/换层、数量增加照样回滚。测试 100 → **101**。
+**2026-12-18 复审 GPT 修复（2 提交）后追加 1 处修正**：`_violations()` 原先用完整明细（含 `position`、`globalIndex`、`clearance`、`description`）当违规身份，导致「过孔内移修好一条违规、它自己的其它违规位置随之漂移」被判成 *DRC 恶化 (1 → 1)，新增或变化 1 条明细* 并整库回滚——修好了却回滚。该版本改为**按对象身份比对**（`ruleName/errorType/layerIds/obj1/obj1Type/obj2/obj2Type`），位置、序号、描述、间隙视为同一违规的呈现细节；换对象/换规则/换层、数量增加照样回滚。测试 100 → **101**。
 
 **阶段 2 真机联调（2026-12-15）**：用 EDA 4.1.78 真实创建并带内容（真实库器件 `RES-TH_BD3.0-L9.0-P13.0-D0.6`、4 条走线、过孔、焊盘、丝印文本）的 `.eprj3` 探针工程跑通全链路。修掉真实 `.epcb2` 的 5 类字段差异：`PAD` 用 `centerX/centerY + defaultPad{width,height,padType} + num`、`VIA` 用 `centerX/centerY + viaDiameter`、文本记录类型是 `STRING` 不是 `TEXT`、`LAYER_PHYS` 层号在记录 id 数组里、多 PCB 工程要跳过空模板 `PCB1`。`check` 在该真实板上识别 5 条告警（1 缺编号 + 4 悬空走线）；`fix --apply` 删掉 4 条悬空走线，`fix_log.json` 记录 DRC 前后均 `passed=true, violationCount=0`、未涉及区域零差异通过。
 
