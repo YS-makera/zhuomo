@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -174,11 +175,13 @@ def resolve_project_files(project_path: str | Path) -> tuple[Path, Path | None, 
     return project_dir, pcb_file, sch_files
 
 
-def _parse_sch_attributes(sch_files: list[Path]) -> dict[str, dict[str, str]]:
+def _parse_sch_attributes(
+    schematics: list[ParsedBoardFile],
+) -> tuple[dict[str, dict[str, str]], dict[str, set[str]]]:
     """Collect schematic component attributes keyed by Designator."""
     by_designator: dict[str, dict[str, str]] = {}
-    for sch_path in sch_files:
-        parsed = parse_log_file(sch_path)
+    symbol_links = defaultdict(set)
+    for parsed in schematics:
         for doc in parsed.documents:
             if doc.doc_type != "SCH_PAGE":
                 continue
@@ -192,40 +195,83 @@ def _parse_sch_attributes(sch_files: list[Path]) -> dict[str, dict[str, str]]:
                     if pid and key and val is not None:
                         attrs_by_parent.setdefault(pid, {})[key] = str(val)
             for _pid, attr_map in attrs_by_parent.items():
+                if ("COMPONENT", _pid) in active and attr_map.get("Device") and attr_map.get("Symbol"):
+                    symbol_links[attr_map["Device"]].add(attr_map["Symbol"])
                 des = attr_map.get("Designator", "").strip()
                 if des:
                     by_designator[des] = attr_map
-    return by_designator
+    return by_designator, symbol_links
 
 
-def _device_pin_names(parsed: ParsedBoardFile) -> dict[str, dict[str, str]]:
-    """Resolve embedded device → symbol → pin number/name. Do not guess ambiguous pins."""
-    symbols = {}
-    devices = {}
-    for doc in parsed.documents:
-        if doc.doc_type == "DEVICE":
-            for (kind, _), rec in doc.active_records().items():
-                if kind == "META" and isinstance(rec.body, dict):
-                    attrs = rec.body.get("attributes")
-                    if isinstance(attrs, dict) and isinstance(attrs.get("Symbol"), str):
-                        devices[doc.uuid] = attrs["Symbol"]
-        elif doc.doc_type == "SYMBOL":
-            active = doc.active_records()
-            pins = {}
-            for (kind, _), rec in active.items():
-                b = rec.body
-                if kind != "ATTR" or not isinstance(b, dict):
-                    continue
-                parent = str(b.get("parentId", ""))
-                if ("PIN", parent) in active and b.get("key") in ("Pin Number", "Pin Name"):
-                    pins.setdefault(parent, {})[b["key"]] = str(b.get("value") or "").strip()
-            names = {}
-            for pin in pins.values():
-                number, name = pin.get("Pin Number"), pin.get("Pin Name")
-                if number and name:
-                    names[number] = name if names.get(number, name) == name else ""
-            symbols[doc.uuid] = names
-    return {device: symbols.get(symbol, {}) for device, symbol in devices.items()}
+def _symbol_pins(doc: LogDocument):
+    """Pin and attribute ids can be local to a PART. Never join two distinct parts."""
+    parts = defaultdict(list)
+    deleted = {}
+    for rec in doc.records:
+        if rec.type not in ("PIN", "ATTR"):
+            continue
+        if rec.deleted:
+            # Tombstones lack a part id. Do not resurrect an older pin in another part.
+            key = (rec.type, rec.id)
+            deleted[key] = max(deleted.get(key, -1), rec.ticket)
+        elif isinstance(rec.body, dict):
+            parts[rec.body.get("partId") or ""].append(rec)
+
+    pin_parts = defaultdict(set)
+    attrs = []
+    for part, records in parts.items():
+        for key, rec in LogDocument("SYMBOL", doc.uuid, records).active_records().items():
+            if rec.ticket <= deleted.get(key, -1):
+                continue
+            if rec.type == "PIN":
+                pin_parts[rec.id].add(part)
+            elif rec.body.get("key") in ("Pin Number", "Pin Name"):
+                attrs.append((part, rec.body))
+
+    labels = defaultdict(lambda: defaultdict(set))
+    for part, body in attrs:
+        parent = str(body.get("parentId", ""))
+        candidates = pin_parts.get(parent, set())
+        if part not in candidates:
+            if len(candidates) != 1 or (part and "" not in candidates):
+                continue
+            part = next(iter(candidates))
+        value = str(body.get("value") or "").strip()
+        if value:
+            labels[part, parent][body["key"]].add(value)
+    for pin in labels.values():
+        if len(pin["Pin Number"]) == 1:
+            for name in pin["Pin Name"]:
+                yield next(iter(pin["Pin Number"])), name
+
+
+def _device_pin_names(
+    files: list[ParsedBoardFile], schematic_links: dict[str, set[str]],
+) -> dict[str, dict[str, str]]:
+    """Use only matching device/symbol UUIDs. Ambiguous physical pin labels remain unknown."""
+    symbols = defaultdict(lambda: defaultdict(set))
+    devices = defaultdict(set)
+    for parsed in files:
+        for doc in parsed.documents:
+            if not doc.uuid:
+                continue
+            if doc.doc_type == "DEVICE":
+                for (kind, _), rec in doc.active_records().items():
+                    if kind == "META" and isinstance(rec.body, dict):
+                        attrs = rec.body.get("attributes")
+                        if isinstance(attrs, dict) and isinstance(attrs.get("Symbol"), str):
+                            devices[doc.uuid].add(attrs["Symbol"])
+            elif doc.doc_type == "SYMBOL":
+                for number, name in _symbol_pins(doc):
+                    symbols[doc.uuid][number].add(name)
+    for device, ids in schematic_links.items():
+        devices[device].update(ids)
+    result = {}
+    for device, ids in devices.items():
+        if len(ids) == 1:
+            names = symbols[next(iter(ids))]
+            result[device] = {num: next(iter(values)) for num, values in names.items() if len(values) == 1}
+    return result
 
 
 def _outline_layer(active: dict[tuple[str, str], LogRecord]) -> tuple[set[int], str]:
@@ -247,7 +293,8 @@ def _outline_layer(active: dict[tuple[str, str], LogRecord]) -> tuple[set[int], 
 def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
     """Load a full millimeter-normalized BoardSnapshot from an `.eprj3` project."""
     project_dir, pcb_file, sch_files = resolve_project_files(project_path)
-    sch_attrs = _parse_sch_attributes(sch_files)
+    schematics = [parse_log_file(path) for path in sch_files]
+    sch_attrs, schematic_links = _parse_sch_attributes(schematics)
 
     snapshot = BoardSnapshot(
         project_path=project_dir,
@@ -259,7 +306,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
 
     parsed = parse_log_file(pcb_file)
 
-    device_pins = _device_pin_names(parsed)
+    device_pins = _device_pin_names([parsed, *schematics], schematic_links)
     component_pins = {}
     footprints: dict[str, dict[str, Any]] = {}
     for doc in parsed.documents:

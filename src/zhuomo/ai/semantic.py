@@ -133,12 +133,21 @@ _SUPPLY_PIN_EXTRA_RE = re.compile(
 )
 
 
+# Numbered supplies and domain suffixes. Avoid treating controls such as VDD_EN as rails.
+_SUPPLY_DOMAIN_RE = re.compile(
+    r"(?:[ADPV]?V(?:CC|DD)|[PAD]?VIN|VBUS|VBAT|VSYS|BAT)"
+    r"(?:_?\d+|_?[AD]|_?(?:IO|CORE|ANA|DIG)\d*)",
+    re.IGNORECASE,
+)
+
+
 def _looks_like_supply_token(token: str) -> bool:
     """单段名字是否像供电引脚/电源网（VCC、VDD、VBUS、3V3、V33、VM、V+ …）。"""
     token = token.strip()
     if not token:
         return False
-    return bool(_POWER_NET_RE.match(token) or _SUPPLY_PIN_EXTRA_RE.match(token))
+    return bool(_POWER_NET_RE.match(token) or _SUPPLY_PIN_EXTRA_RE.match(token)
+                or _SUPPLY_DOMAIN_RE.fullmatch(token))
 
 
 def _pin_name_is_informative(name: str) -> bool:
@@ -179,7 +188,7 @@ def resolve_supply(cap_nets, target_pins, rail="", pin=""):
         shared = [p for p in shared if p["net"].upper() == rail.upper()]
         if not shared:
             raise ValueError(f"声明的 {rail} 不是共用非地网络")
-    if pin:
+    if pin != "":
         wanted = _normalize_pin_ref(pin).upper()
         shared = [
             p for p in shared
@@ -192,7 +201,7 @@ def resolve_supply(cap_nets, target_pins, rail="", pin=""):
     named = [p for p in shared if _supply_name(p)]
     candidates = named or [
         p for p in shared
-        if not _pin_name_is_informative(p.get("name", "")) and _POWER_NET_RE.match(p["net"])
+        if not _pin_name_is_informative(p.get("name", "")) and _looks_like_supply_token(p["net"])
     ]
     if not candidates:
         signals = ", ".join(f'{p["net"]}/{p["name"] or "?"}' for p in shared)
@@ -222,15 +231,13 @@ def _check_pairs(raw, components, known_des_ci):
     pairs, evidence, reviews = {}, {}, []
     dropped = 0
     entries = _pair_entries(raw)
-    counts = Counter(str(row.get("capacitor", "")).strip().upper()
-                     for row in entries if isinstance(row, dict))
     targets_by_cap: dict[str, set[str]] = defaultdict(set)
     for row in entries:
         if isinstance(row, dict):
             targets_by_cap[str(row.get("capacitor", "")).strip().upper()].add(
                 str(row.get("target", "")).strip().upper()
             )
-    same_entry_seen: set[tuple[str, str, str, str]] = set()
+    accepted = defaultdict(list)
     for item in entries:
         row = item if isinstance(item, dict) else {}
         cap_key = str(row.get("capacitor", "")).strip().upper()
@@ -240,15 +247,8 @@ def _check_pairs(raw, components, known_des_ci):
         try:
             if not cap or not ic or cap not in components or ic not in components:
                 raise ValueError("位号不存在或拓扑不可用")
-            dedupe_key = (cap_key, ic_key,
-                          str(row.get("power_net", "")).strip().upper(),
-                          _normalize_pin_ref(row.get("target_pin", "")))
-            if dedupe_key in same_entry_seen:
-                # 完全相同的重复条目直接合并，不当作输入错误
-                continue
-            same_entry_seen.add(dedupe_key)
-            if counts[cap_key] > 1 and len(targets_by_cap.get(cap_key, set())) > 1:
-                raise ValueError("同一电容标注了多个不同目标，请明确唯一目标")
+            if len(targets_by_cap[cap_key]) > 1:
+                raise ValueError("同一电容的目标芯片冲突，请明确唯一目标")
             if not re.match(r"^C\d", cap_key) or not re.match(r"^(U|IC)\d", ic_key):
                 raise ValueError("需核对器件角色，当前仅自动采纳 C 编号电容与 U/IC 编号芯片")
             if any(not isinstance(row.get(k, ""), str) for k in ("power_net", "reason")):
@@ -260,13 +260,28 @@ def _check_pairs(raw, components, known_des_ci):
             info = resolve_supply(components[cap]["nets"], components[ic].get("pins", []),
                                   row.get("power_net", "").strip(), pin)
             info.update(target=ic, reason=row.get("reason", "").strip())
-            evidence[cap] = info
-            pairs[cap] = ic
-            if info["uncertainty"]:
-                reviews.append(f"{cap} → {ic} 需复核：" + "，".join(info["uncertainty"]))
+            accepted[cap].append(info)
         except ValueError as exc:
             dropped += 1
             reviews.append(f"{cap or '?'} → {ic or '?'} 未采纳：{exc}")
+    # Compare resolved physical endpoints so "04", 4 and a unique pin name agree.
+    for cap, rows in accepted.items():
+        identities = {
+            (r["power_net"], tuple(sorted((p["number"], p["name"]) for p in r["pins"])))
+            for r in rows
+        }
+        info = rows[0]
+        ic = info["target"]
+        if len(identities) != 1:
+            labels = [f"{rail}/" + ",".join(num for num, _ in pins) for rail, pins in sorted(identities)]
+            reviews.append(f"{cap} → {ic} 未采纳：供电网络或脚号冲突（{'、'.join(labels)}）")
+            dropped += len(rows)
+            continue
+        info["reason"] = "；".join(sorted({r["reason"] for r in rows if r["reason"]}))
+        pairs[cap] = ic
+        evidence[cap] = info
+        if info["uncertainty"]:
+            reviews.append(f"{cap} → {ic} 需复核：" + "，".join(info["uncertainty"]))
     return pairs, evidence, reviews, dropped
 
 
