@@ -31,10 +31,11 @@ description: "琢磨 Zhuomo：面向嘉立创 EDA 专业版（lceda-pro CLI + .e
    `zhuomo fix <工程路径> --json [--config ...]`
    向用户清晰展示每条拟执行的修改（改前/改后坐标或数值）以及被自动跳过的项（例如因涉及重布线而退让的过孔）。
 5. **等待用户明确确认后才落盘**：
-   获得用户明确确认后，执行：
+   确认 EDA 4.1.93+ 客户端已连接，目标工程已保存并关闭。获得用户明确确认后执行下列命令。未获单独同意不得改用 `--no-drc`。
    `zhuomo fix <工程路径> --apply --json [--config ...]`
 6. **核验结果与 `fix_log.json`**：
-   - 检查返回 JSON 中的 `untouched_verified` 是否为 `true`，`rolled_back` 是否为 `false`。
+   - 遇到 `conflict` 时停止操作，告知用户核对备份与并发编辑，不要自动覆盖。
+   - 确认 `applied: true`，并检查返回 JSON 中的 `untouched_verified` 是否为 `true`，`rolled_back` 是否为 `false`。
    - 若发生 `rolled_back: true`，完整转述 `rollback_reason` 和备份目录位置，**严禁**跳过校验强行改写原工程。
    - 对所有 `status: "skipped"` 的项，向用户转述精确坐标和编辑器人工处理建议。
 

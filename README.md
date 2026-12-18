@@ -6,12 +6,12 @@
 >
 > **已经能用**：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、Agent Skill（支持 `summary` + `--semantic` 零配置宿主 Agent 语义接入）、立创/嘉立创 SMT 实时查料（含 LCSC 详情兜底与自动熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
 > **待补实测证据**：6 家外部 API 厂商密钥实测与立创开源广场 3 块公开工程对比。
-> **已实测可用（需本机装嘉立创 EDA）**：真机 DRC 联动 —— `lceda-pro doctor` 连通后，`fix --apply` 会在修改前后各跑一次官方 `pcb_Drc.check`。
+> **原生 DRC** 需要嘉立创 EDA 专业版 4.1.93+ 的 `checkDetailed`。已在 4.1.128 的 555 临时副本上复核丝印修复。
 > 详细边界见下方「当前状态：Pre-alpha」；想先确认能跑通，按「3 分钟验证」三步走。
 
 面向 **嘉立创 EDA 专业版（`lceda-pro CLI` + `.eprj3` 工程格式）** 的投板前检查与安全局部自动修复命令行工具及 Agent Skill。
 
-项目采用 **“AI 负责电路语义理解与替代料决策 + 纯 Python 负责精确几何校验与安全落盘”** 分工：既通过模型解决传统静态脚本在陌生板子上误报高、缺料不会选替代品的问题，又保证全部坐标计算、备份校验和回滚确定可控、不受模型幻觉影响。
+AI 提供关键网络、去耦配对与线宽建议，Python 做几何比较、修改预览和写后校验。模型判断仍需工程师复核。
 
 ## 核心能力
 
@@ -28,7 +28,7 @@
 | 供应链 | `SUP_EOL_PART` | 器件停产 | 否（AI 推荐替代料） |
 | 供应链 | `SUP_FOOTPRINT_MISMATCH` | 封装与器件实际尺寸不匹配 | 否 |
 | 电气 | `ELEC_POWER_TRACE_WIDTH` | 电源线过细（结合下游负载评估） | 否 |
-| 电气 | `ELEC_DANGLING_NET` | 悬空走线 / 未连接残线 | 是 |
+| 电气 | `ELEC_DANGLING_NET` | 悬空走线 / 未连接残线 | 仅限无已知铜接触的孤立候选 |
 | 电气 | `ELEC_CRITICAL_REF_GND` | 关键信号缺少完整参考地 | 否 |
 | 电气 | `ELEC_DECOUPLING_DISTANCE` | 去耦电容离芯片电源脚过远 | 否 |
 
@@ -37,8 +37,8 @@
 1. **默认只读不改**：`zhuomo fix` 默认只生成修改预览（diff），显式传入 `--apply` 才写盘；
 2. **写前带时间戳备份**：自动复制完整 `.eprj3` 目录至 `.zhuomo_backups/`；
 3. **局部退让原则**：若挪动过孔或对象需要绕障重布线，自动跳过该项并给出人工定位指引，绝不强行绕线；
-4. **未涉及区域零差异校验**：写入后比对 `.epcb2` / `.esch2` 有效记录，确认非目标图元 100% 一致；
-5. **DRC 变差自动回滚**：复跑 DRC 报错增加即自动还原原备份并记录原因，最终写入 `fix_log.json`。
+4. **写后复检** 对照所选 PCB 的非目标有效记录，重读目标坐标或料号，复跑选中规则。
+5. **回滚** 原生 DRC 未完成、出现新违规或重读不符时恢复本次修改的 PCB。若检测到外部并发改写则保留现场并要求人工核对。
 
 ## 环境要求与安装（Windows）
 
@@ -73,14 +73,14 @@ $env:DEEPSEEK_API_KEY="your-key"
 
 已经能用的：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、Agent Skill。
 
-**已知限制**——都会给出可读提示或明确报错，不会静默给错结论：
+**已知限制**
 
 - **立创商城实时查料已接入免 Key 接口**：`LcscLookupClient` 通过嘉立创 SMT 器件搜索 + 立创详情接口兜底，内置并发预取与失败断路器（连续 3 次网络异常自动降级，避免断网时久等）；离线或批量对照仍可用 `--offline-supply` 跳过联网（详见快速使用第 8 条）
 - **三种语义标注来源**（`semantic_source` 与降级状态 `semantic_degraded` 会在报告头和 JSON 中明确标出）：
   - `host-agent`（零配置 Skill 模式推荐）：由宿主 Agent 先运行 `zhuomo summary <proj> --json`，推理后再通过 `zhuomo check <proj> --semantic <file | ->` 注入语义，不需额外配置 API Key；注意 `--semantic` 与 `--static-only`、`--provider`、`--base-url`、`--model` 互斥（混用会报错退出），若环境变量里已有 Key 则自动优先采纳 `--semantic`；
   - `ai`：独立运行时通过 `DEEPSEEK_API_KEY` 等 6 家厂商或 `--base-url` / `--model` 自定义 OpenAI 兼容端点（如本地 Ollama）调用模型；
   - `static`：未配置密钥或显式传 `--static-only` 时自动降级为静态正则/阈值，报告头明确给出 `语义降级提示`（不代表工具报错）。
-- **DRC 联动需要本机装有嘉立创 EDA 专业版且工程已在编辑器打开**（没有客户端时只用内置复检，`fix --apply` 的“DRC 变差回滚”不会触发）；已在 EDA 4.1.78 真实创建的 `.eprj3` 工程上实测通过
+- **写入前** 保存并关闭目标工程，保留 EDA 客户端连接。程序两次独立打开工程，等待项目树、目标 UUID 与画布就绪，再逐条比较违规。未连接时默认拒绝写入。显式 `--no-drc` 仅做内置复检，不能证明原生 DRC 通过。请先在副本试用，勿并发编辑。
 - **传入空目录或非 `.eprj3` 工程会直接报错退出**（退出码非 0），不会再输出“未发现问题”
 - 仅 Windows 验证过；`python` 是商店占位符的机器请一律用 `py -3.12`
 
@@ -178,7 +178,7 @@ Skill 里写死的行为约束（详见 [skill/SKILL.md](skill/SKILL.md)）：
 
 - **先只读后写盘**：`check` 永远先跑，`fix` 默认只给 diff；没有你的明确确认不执行 `--apply`
 - **写前备份、写后校验**：自动备份到 `.zhuomo_backups/`，比对未涉及区域零差异
-- **DRC 变差自动回滚**：复跑报错增加就整库还原，并把原因写进 `fix_log.json`
+- **DRC 变差自动回滚**：复检出现新增违规就恢复目标 PCB，并把原因写进 `fix_log.json`
 - **需要重布线就退让**：不强行绕障，标 `skipped` 并给出精确坐标让你回编辑器处理
 - **不做范围外的事**：不自动布线、不生成原理图、不做 SPICE 仿真
 
@@ -197,7 +197,7 @@ py -3.12 run_tests.py
 | 干净板基线测试（`clean_2layer` / `clean_4layer_12parts`） | 无缺陷的 2 层与 4 层合成 `.eprj3` 工程 | 12 条规则全部通过，`0` 误报 |
 | 阈值边界值测试（`0.29 / 0.30 / 0.31mm`） | 对 `MFG_VIA_TO_EDGE` 与 `MFG_PAD_SPACING` 分别注入 `0.29`、`0.30`、`0.31mm` 间距 | `0.29mm` 精确命中报错，`0.30mm` 与 `0.31mm` 均通过 |
 | 5 项自动修复与零差异校验（`test_apply_fixes_all_five_rules_with_zero_untouched_diff`） | 同时注入丝印冲突、过孔贴边、板框开口、缺立创编号、悬空走线并执行 `--apply` | 自动备份原工程，5 项全部修复且复检告警归零，非目标图元零差异校验通过，生成 `fix_log.json` |
-| 阻塞跳过与 DRC 恶化回滚（`test_blocked_via_is_skipped_without_rerouting` / `test_drc_regression_triggers_verbatim_rollback`） | 过孔内移路径被无关走线阻挡；以及人为制造复跑 DRC 报错增加 | 阻塞过孔标记 `skipped` 并给出人工指引（不强行重布线）；DRC 恶化时整库回滚，`.epcb2` 与修改前逐字节一致 |
+| 阻塞跳过与 DRC 恶化回滚（`test_blocked_via_is_skipped_without_rerouting` / `test_drc_regression_triggers_verbatim_rollback`） | 过孔内移路径被无关走线阻挡；以及人为制造复跑 DRC 报错增加 | 阻塞过孔标记 `skipped` 并给出人工指引（不强行重布线）；DRC 恶化时恢复目标 PCB，`.epcb2` 与修改前逐字节一致 |
 
 ## 目标验收表
 
@@ -205,7 +205,7 @@ py -3.12 run_tests.py
 | --- | --- | --- |
 | 12 条投板前检查规则（制造 4 + 供应链 4 + 电气 4） | 已完成初版（合成集 100% 检出）；真实 EDA 4.1.78 工程的 `.epcb2` 字段差异已修（`centerX/centerY`、`defaultPad`、`num`、`viaDiameter`、`STRING`、`LAYER_PHYS` 数组 id、多 PCB 选择），待更大真实板验证 | `py -3.12 run_tests.py`（[rules/](src/zhuomo/rules)） |
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
-| 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 已完成代码；合成工程闭环 + 自建真实 `.eprj3` 探针工程 `fix --apply` 实测通过（删 4 条悬空走线，DRC 前后 0 违规，未涉及区域零差异） | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
+| 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板覆盖五类。555 临时副本给 C1 注入丝印冲突，修复后 1 → 0，原生 DRC 前后均为 0。其余四类仍需在当前版本逐项实测 | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
 | 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（35 单元测试 + 10 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 待下载公开工程实测 | `zhuomo check <proj> [--static-only]` |

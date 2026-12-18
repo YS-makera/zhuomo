@@ -130,9 +130,8 @@ def validate_semantic_payload(
     invalidated_fields: list[str] = []
 
     raw_crit = payload.get("critical_nets")
-    if raw_crit is None:
-        raw_crit = []
-    elif not isinstance(raw_crit, list):
+    if not isinstance(raw_crit, list):
+        invalidated_fields.append("critical_nets")
         crit_dropped += 1
         raw_crit = []
 
@@ -160,9 +159,8 @@ def validate_semantic_payload(
         invalidated_fields.append("critical_nets")
 
     raw_pairs = payload.get("decoupling_pairs")
-    if raw_pairs is None:
-        raw_pairs = {}
-    elif not isinstance(raw_pairs, dict):
+    if not isinstance(raw_pairs, dict):
+        invalidated_fields.append("decoupling_pairs")
         pairs_dropped += 1
         raw_pairs = {}
 
@@ -197,9 +195,8 @@ def validate_semantic_payload(
         invalidated_fields.append("decoupling_pairs")
 
     raw_pwr = payload.get("power_rail_min_width_mm")
-    if raw_pwr is None:
-        raw_pwr = {}
-    elif not isinstance(raw_pwr, dict):
+    if not isinstance(raw_pwr, dict):
+        invalidated_fields.append("power_rail_min_width_mm")
         pwr_dropped += 1
         raw_pwr = {}
 
@@ -216,6 +213,9 @@ def validate_semantic_payload(
                 continue
         else:
             canonical = net_s
+        if isinstance(w, bool):
+            pwr_dropped += 1
+            continue
         try:
             val = float(w)
         except (TypeError, ValueError):
@@ -242,7 +242,7 @@ def validate_semantic_payload(
             parts.append(f"power_rail_min_width_mm={pwr_dropped}")
         notes.append(f"已过滤 {dropped_count} 项非法、电源混入或拓扑不匹配语义字段（{', '.join(parts)}）")
     if invalidated_fields:
-        notes.append(f"以下语义字段全部被护栏过滤，已退回静态规则: {', '.join(invalidated_fields)}")
+        notes.append(f"以下语义字段缺失、类型错误或内容全部无效，已退回静态规则: {', '.join(invalidated_fields)}")
 
     return SemanticContext(
         critical_nets=critical_nets,
@@ -258,7 +258,7 @@ def validate_semantic_payload(
 def load_semantic_payload(source_arg: str, snapshot: BoardSnapshot) -> SemanticContext:
     """Load and validate an external semantic JSON payload from a file path or `-` (stdin)."""
     if source_arg == "-":
-        raw_text = sys.stdin.read()
+        raw_text = sys.stdin.read().removeprefix("\ufeff")
         origin = "标准输入 (-)"
     else:
         path = Path(source_arg)

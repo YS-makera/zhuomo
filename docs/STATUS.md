@@ -4,14 +4,14 @@
 
 ## 一句话
 
-代码主体已完成，现在缺的不是功能，是**可核验的证据**（真实工程运行记录、多模型实测、视频）。
+已在 EDA 4.1.128 验证 555 临时副本的 C1 冲突注入、修复和原生 DRC。其余四类修复需在当前版本补实测。
 
 **方向定调（勿偏）**：AI 负责语义与决策输入（关键网络、去耦配对、电源轨线宽、替代料排序、自然语言配置），这是本项目的不可替代部分；Python 负责几何计算、最终比较、落盘与回滚，这是防幻觉红线。无 Key 或 `--static-only` 时降级为静态正则，属**对照组**，不是产品的替代形态。
 
 ## 进度
 
 - 阶段：证据补全期。截止 2027-02-12，内控线 2027-01-25
-- 规模：45 个受控文件、约 4470 行；`rules` / `fixer` / `ai` / `eda` / `reporting` / `cli` 分层
+- 分层包括 rules / fixer / ai / eda / reporting / cli。
 - 实现程度：12 条检查规则、5 类自动修复、5 道安全保险（dry-run / 备份 / 局部退让 / 零差异校验 / DRC 恶化回滚）
 - 远程仓库：公开仓 https://github.com/YS-makera/zhuomo （2026-12-14 建成，首批 14 条提交已推送）
 - 最新提交：以 `git log -1 --oneline` 为准（本文件随提交更新，哈希会自指）；2026-12-14 建仓推送时为 `02d2d1e`
@@ -35,7 +35,7 @@ Cases: 10 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact M
 
 方向与口径：`AGENTS.md` §7 的「大模型不参与判定」已废止，改为「AI 负责语义与决策输入，Python 负责计算与落盘」。旧说法与报名立项原文相反，也与 `electrical.py` 的实际调用链相反（模型的 `power_rail_min_width_mm` 直接当判定阈值）。`README.md` 本来就与立项一致，无需改动。
 
-三处立项欠账已还清：`fix --confirm-lcsc`（人工确认编号补填，端到端实测写回 `C25744`）、`check` 执行前 `lceda-pro` 环境预检（超时压到 4s、`--no-doctor` 可跳过、只写 stderr 不改退出码）、第二个 DRC 变差回滚用例（五项缺陷全量修复时整库回滚）。
+三处立项欠账已还清：`fix --confirm-lcsc`（人工确认编号补填，端到端实测写回 `C25744`）、`check` 执行前 `lceda-pro` 环境预检（超时压到 4s、`--no-doctor` 可跳过、只写 stderr 不改退出码）、第二个 DRC 变差回滚用例（五项缺陷全量修复时恢复目标 PCB）。
 
 根目录补 `LICENSE`（MIT，与 `pyproject.toml` 声明一致），GitHub 侧 License 不再为空。
 
@@ -49,7 +49,7 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 
 **阶段 2 真机联调（2026-12-15）**：用 EDA 4.1.78 真实创建并带内容（真实库器件 `RES-TH_BD3.0-L9.0-P13.0-D0.6`、4 条走线、过孔、焊盘、丝印文本）的 `.eprj3` 探针工程跑通全链路。修掉真实 `.epcb2` 的 5 类字段差异：`PAD` 用 `centerX/centerY + defaultPad{width,height,padType} + num`、`VIA` 用 `centerX/centerY + viaDiameter`、文本记录类型是 `STRING` 不是 `TEXT`、`LAYER_PHYS` 层号在记录 id 数组里、多 PCB 工程要跳过空模板 `PCB1`。`check` 在该真实板上识别 5 条告警（1 缺编号 + 4 悬空走线）；`fix --apply` 删掉 4 条悬空走线，`fix_log.json` 记录 DRC 前后均 `passed=true, violationCount=0`、未涉及区域零差异通过。
 
-**DRC 联调踩到的坑（已修）**：`lceda-pro open --path <工程.eprj3>` 新开的 session 只显示 Start Page，直接调 `pcb_Drc.check` 报「指定的主题消息在对应的画布内没有相关订阅」。修法：`cli.py` 先 `_find_open_session()` 复用已有 alive 会话，再 `_activate_pcb()` 用 `.epcb2` 的 `DOCHEAD.uuid` 调 `openDocument` 打开选中的 PCB，然后才跑 DRC；本流程创建的会话结束才关闭，复用的会话不关。
+**2026-12-18 原生复检变更** 旧版本复用已打开会话。现要求保存并关闭目标工程，客户端保持连接。独立会话两次打开工程并等待指定画布，4.1.93+ 使用 checkDetailed。新增违规、结果不完整或目标重读不一致会中止或回滚。
 
 **立创商城实时查料修复与真板验证（2026-12-16）**：原 `wmsc.lcsc.com/ftps/wm/product/search/global` 返回 404 信封的问题已切换修复：`LcscLookupClient` 主接口改为嘉立创 SMT 搜索 `POST https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList`，主接口未命中时按编号回退 `GET https://wmsc.lcsc.com/ftps/wm/product/detail?productCode=...`；补齐线程安全正/负/搜索缓存、MPN 词干回退、`RuleEngine.run()` 前 `prefetch_parts()` 并发预取与连续 3 次传输异常自动熔断断路器。真板实测：Probe 探针板联网 `check` 耗时 **1.62s**（原 10.0s）；555 呼吸灯板（21 器件）联网 `check` 检出缺货 7 项（`J2`/`LED1`/`LED2`/`Q1`/`U1`/`U2`/`J1`）与停产 6 项（`J2`/`LED1`/`LED2`/`U1`/`U2`/`J1`），正常库存电阻电容 0 误报，并为 `LED1`/`LED2`（→`C19171390`）、`Q1`（→`C2146` 等）、`U1`（→`C6986` 等）、`U2`（→`C725790` 等）给出真实同封装现货替代候选；缺失编号自动补填仅在器件带可检索 MPN/参数值且能匹配同封装现货时生效（如带 `Manufacturer Part=0402WGF1002TCE`、`Footprint=R0402` 的合成夹具 `zhuomo fix` dry-run 自动匹配出 `C25744`、`status=planned`）；像探针板 `R1` 这样无 MPN/阻值仅剩通用封装名时仍安全保持 `skipped`，交由 `--confirm-lcsc` 人工确认。
 
@@ -75,7 +75,7 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 - `cli_bridge.search_library_device()` 是死代码，从未被任何地方调用
 - **`check` 默认联网查料（含并发预取与断路器）**：Probe 探针板实测 1.62s，555 板（21 器件 + 候选检索）约 29s；若连续 3 次网络错误会自动熔断降级。离线演示或批量对照仍建议加 `--offline-supply`（约 0.26~0.29s）
 - 直连 `github.com:443` 可能间歇性失败（2026-12-14 实测：同一命令 16:00 成功、17:17 失败）。push 失败时改走本机代理重试即可；代理端口属本机环境，不写死进 `.git/config`，也不在此留档
-- **真机 DRC 必须先把选中的 PCB 打开**：`lceda-pro open --path` 的 session 默认停在 Start Page，直接调 `pcb_Drc` 会报「画布内没有相关订阅」；同一工程已在别的 session 打开时，新 session 项目 API 全为 null（要复用已有 alive 会话）。`cli.py` 的 `_find_open_session + _activate_pcb` 已处理
+- 原生检查前需等待 getReadyState、工程树内目标 UUID 和 waitForDocumentReady。不能只依赖 open 返回或固定延时。
 - **真实 `.epcb2` 字段名与合成数据不同**：`centerX/centerY`、`defaultPad`、`num`、`viaDiameter`、文本记录类型是 `STRING`、`LAYER_PHYS` 层号在 id 数组里、多 PCB 时先选体积最大的（跳过空模板 `PCB1`）。写新解析代码时要同时覆盖两种形态
 - **新建 session 里 PCB 图页会卡在 `notLoaded`**：`openDocument` 返回 `undefined` 也不报错。必须先等 `getReadyState()=='ready'` 且 `getAllPcbsInfo()` 非空再开；还不行就 `lceda-pro stop` + 杀掉全部 `lceda-pro` 进程后重开（残留渲染进程会抢画布）
 - **删/建连线后立刻导网表会读到全空**：要先 `save()` → 关文档 → 重开 → 再导（`sch_ManufactureData.getNetlistFile`）

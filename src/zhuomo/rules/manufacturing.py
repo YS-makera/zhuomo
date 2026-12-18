@@ -51,7 +51,10 @@ def silkscreen_to_geometry(silk: SilkscreenInfo):
     """Build shapely polygon for silkscreen text bbox in mm."""
     half_w = max(silk.width_mm, 0.2) / 2.0
     half_h = max(silk.height_mm, 0.2) / 2.0
-    geom = box(silk.x_mm - half_w, silk.y_mm - half_h, silk.x_mm + half_w, silk.y_mm + half_h)
+    horizontal, _, vertical = silk.origin.partition("_")
+    cx = silk.x_mm + half_w * {"LEFT": 1, "RIGHT": -1}.get(horizontal, 0)
+    cy = silk.y_mm + half_h * {"BOTTOM": 1, "TOP": -1}.get(vertical, 0)
+    geom = box(cx - half_w, cy - half_h, cx + half_w, cy + half_h)
     if silk.angle:
         geom = affinity.rotate(geom, silk.angle, origin=(silk.x_mm, silk.y_mm))
     return geom

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import math
 import uuid
+from collections import Counter
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -15,11 +17,10 @@ from zhuomo.eda.eprj3_parser import (
     format_log_line,
     load_project_snapshot,
     parse_log_file,
-    write_log_file,
+    serialize_log_file,
 )
 from zhuomo.fixer.backup import (
     create_timestamped_backup,
-    restore_from_backup,
     verify_untouched_records,
 )
 from zhuomo.models import (
@@ -62,6 +63,34 @@ def _outline_polygon(snapshot: BoardSnapshot) -> Polygon | None:
     return None
 
 
+def _replace_bytes(target: Path, data: bytes) -> None:
+    """Publish a complete file on the same volume, never a partial log."""
+    with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+        stage = Path(tmp.name)
+    try:
+        stage.write_bytes(data)
+        stage.replace(target)
+    finally:
+        stage.unlink(missing_ok=True)
+
+
+def _checked_drc(runner: DrcRunner, project: Path) -> dict[str, Any]:
+    result = runner(project)
+    if not isinstance(result, dict):
+        raise ValueError("DRC 未返回有效结果")
+    count = result.get("violationCount")
+    if (type(count) is not int or count < 0 or type(result.get("passed")) is not bool
+            or result.get("error") or (count == 0 and not result["passed"])):
+        raise ValueError(f"DRC 结果无效: {result.get('error') or result}")
+    return result
+
+
+def _violations(result):
+    fields = ("ruleName", "errorType", "layerIds", "position", "obj1", "obj2")
+    return Counter(json.dumps([item.get(key) for key in fields], sort_keys=True)
+                   for item in result.get("violations", []))
+
+
 class FixEngine:
     """Applies safe, reversible, local fixes for 5 fixable rules."""
 
@@ -91,6 +120,7 @@ class FixEngine:
         if snapshot.pcb_file is None:
             return FixReport(project_path=str(snapshot.project_path), applied=False)
 
+        original = snapshot.pcb_file.read_bytes()
         parsed = parse_log_file(snapshot.pcb_file)
         pcb_doc = parsed.get_primary_doc("PCB")
         if pcb_doc is None:
@@ -150,9 +180,9 @@ class FixEngine:
                     )
                     continue
                 nx_mm, ny_mm = pos
-                rec_key = ("ATTR", sid) if ("ATTR", sid) in active else ("TEXT", sid)
+                rec_key = next(((t, sid) for t in ("ATTR", "STRING", "TEXT") if (t, sid) in active), None)
                 orig_rec = active.get(rec_key)
-                if orig_rec is None or not isinstance(orig_rec.body, dict):
+                if orig_rec is None or not isinstance(orig_rec.body, dict) or orig_rec.body.get("locked"):
                     continue
                 updated_body = dict(orig_rec.body)
                 updated_body["x"] = round(mm_to_mil(nx_mm), 4)
@@ -164,7 +194,7 @@ class FixEngine:
                         element_id=sid,
                         action="move_silkscreen",
                         before={"x_mm": round(silk.x_mm, 3), "y_mm": round(silk.y_mm, 3)},
-                        after={"x_mm": round(nx_mm, 3), "y_mm": round(ny_mm, 3)},
+                        after={"x_mm": round(nx_mm, 4), "y_mm": round(ny_mm, 4)},
                         reason="丝印与焊盘/过孔冲突，已平移至附近安全空位",
                         status="planned",
                     )
@@ -193,13 +223,20 @@ class FixEngine:
                     )
                     continue
 
+                refs = [("VIA", vid)] + [("LINE", tid) for tid, _ in plan["attached_tracks"]]
+                if any(key not in active or active[key].body.get("locked") for key in refs):
+                    operations.append(FixOperation(finding.rule_id, vid, "move_via_inward", {}, {},
+                                                   "过孔或关联走线已锁定或不存在", "skipped"))
+                    continue
                 nx_mm, ny_mm = plan["new_xy_mm"]
                 nx_mil, ny_mil = round(mm_to_mil(nx_mm), 4), round(mm_to_mil(ny_mm), 4)
                 orig_via = active.get(("VIA", vid))
                 if orig_via and isinstance(orig_via.body, dict):
                     ub = dict(orig_via.body)
-                    ub["x"] = nx_mil
-                    ub["y"] = ny_mil
+                    if "centerX" in ub or "centerY" in ub:
+                        ub.update(centerX=nx_mil, centerY=ny_mil)
+                    if "x" in ub or "y" in ub or "centerX" not in ub:
+                        ub.update(x=nx_mil, y=ny_mil)
                     _append_record("VIA", vid, ub)
                 for trk_id, end_which in plan["attached_tracks"]:
                     orig_trk = active.get(("LINE", trk_id))
@@ -220,8 +257,8 @@ class FixEngine:
                         action="move_via_inward",
                         before={"x_mm": round(via.x_mm, 3), "y_mm": round(via.y_mm, 3)},
                         after={
-                            "x_mm": round(nx_mm, 3),
-                            "y_mm": round(ny_mm, 3),
+                            "x_mm": round(nx_mm, 4),
+                            "y_mm": round(ny_mm, 4),
                             "followed_tracks": [t[0] for t in plan["attached_tracks"]],
                         },
                         reason=f"过孔距板边过近，已沿法线内移至距板边 >= {min_dist:.2f}mm",
@@ -328,6 +365,10 @@ class FixEngine:
                 trk = next((t for t in snapshot.tracks if t.id == tid), None)
                 if trk is None or ("LINE", tid) not in active:
                     continue
+                if active["LINE", tid].body.get("locked"):
+                    operations.append(FixOperation(finding.rule_id, tid, "delete_dangling_track", {}, {},
+                                                   "走线已锁定", "skipped"))
+                    continue
                 _append_record("LINE", tid, "")
                 operations.append(
                     FixOperation(
@@ -345,59 +386,92 @@ class FixEngine:
                     )
                 )
 
-        if not apply:
+        if not apply or not new_records:
             return FixReport(
                 project_path=str(snapshot.project_path),
                 applied=False,
                 operations=operations,
             )
 
-        backup_dir = create_timestamped_backup(snapshot.project_path)
-        backup_pcb = backup_dir / snapshot.pcb_file.relative_to(snapshot.project_path)
-
-        if self.drc_runner:
-            drc_before = self.drc_runner(snapshot.project_path)
-        else:
-            init_err_count = sum(1 for f in check_report.findings if f.severity == "error")
-            drc_before = {"passed": init_err_count == 0, "violationCount": init_err_count, "source": "internal_baseline"}
-
-        pcb_doc.records.extend(new_records)
-        write_log_file(parsed, snapshot.pcb_file)
-
-        untouched_ok, diffs = verify_untouched_records(backup_pcb, snapshot.pcb_file, allowed_ids)
-
-        if self.drc_runner:
-            drc_after = self.drc_runner(snapshot.project_path)
-        else:
-            after_snap = load_project_snapshot(snapshot.project_path)
-            after_report = engine.run(after_snap, semantic=semantic, only_rules=only_rules)
-            err_count = sum(1 for f in after_report.findings if f.severity == "error")
-            drc_after = {"passed": err_count == 0, "violationCount": err_count, "source": "internal_recheck"}
-
-        drc_regressed = int(drc_after.get("violationCount", 0)) > int(drc_before.get("violationCount", 0))
-        rolled_back = False
-        rollback_reason: str | None = None
-
-        if not untouched_ok or drc_regressed:
-            restore_from_backup(backup_dir, snapshot.project_path)
-            rolled_back = True
-            if not untouched_ok:
-                rollback_reason = f"未涉及区域一致性校验失败: {'; '.join(diffs[:5])}"
+        pcb = snapshot.pcb_file
+        project = snapshot.project_path
+        backup_dir = create_timestamped_backup(project)
+        backup_pcb = backup_dir / pcb.relative_to(project)
+        drc_before = {}
+        drc_after = {}
+        untouched_ok = None
+        rollback_reason = None
+        rolled_back = written = False
+        try:
+            if self.drc_runner:
+                drc_before = _checked_drc(self.drc_runner, project)
             else:
-                rollback_reason = (
-                    f"复跑 DRC 报错数量增加 ({drc_before.get('violationCount')} -> {drc_after.get('violationCount')})，已自动回滚至原工程备份"
-                )
+                count = sum(f.severity == "error" for f in check_report.findings)
+                drc_before = dict(passed=count == 0, violationCount=count, source="internal_baseline")
+
+            pcb_doc.records.extend(new_records)
+            candidate = serialize_log_file(parsed).encode("utf-8")
+            if backup_pcb.read_bytes() != original or pcb.read_bytes() != original:
+                raise ValueError("工程已被其他程序修改，请重新预览")
+            _replace_bytes(pcb, candidate)
+            written = True
+            untouched_ok, diffs = verify_untouched_records(backup_pcb, pcb, allowed_ids)
+            if not untouched_ok:
+                raise ValueError(f"未涉及区域一致性校验失败: {'; '.join(diffs[:5])}")
+
+            after_snap = load_project_snapshot(project)
+            if after_snap.pcb_file != pcb:
+                raise ValueError("复检所选 PCB 已变化")
+            after = engine.run(after_snap, semantic=semantic, only_rules=only_rules)
             for op in operations:
-                if op.status == "planned":
-                    op.status = "rolled_back"
-        else:
-            for op in operations:
-                if op.status == "planned":
+                if op.status != "planned":
+                    continue
+                if op.action in ("move_via_inward", "move_silkscreen"):
+                    elements = after_snap.vias if op.action == "move_via_inward" else after_snap.silkscreens
+                    item = next((el for el in elements if el.id == op.element_id), None)
+                    if item is None or any(abs(getattr(item, k) - op.after[k]) > .0001 for k in ("x_mm", "y_mm")):
+                        raise ValueError(f"{op.element_id} 重读坐标与预览不符")
+                if op.action == "delete_dangling_track" and any(t.id == op.element_id for t in after_snap.tracks):
+                    raise ValueError(f"{op.element_id} 走线删除未生效")
+                if op.action == "fill_lcsc_part" and not any(
+                    c.designator == op.after["designator"] and c.lcsc_part == op.after["lcsc"]
+                    for c in after_snap.components
+                ):
+                    raise ValueError("重读料号与预览不符")
+                if any(f.rule_id == op.rule_id and (op.element_id in f.element_ids
+                       or op.action == "close_board_outline") for f in after.findings):
+                    raise ValueError(f"{op.element_id} 目标告警仍存在")
+            if self.drc_runner:
+                drc_after = _checked_drc(self.drc_runner, project)
+            else:
+                count = sum(f.severity == "error" for f in after.findings)
+                drc_after = dict(passed=count == 0, violationCount=count, source="internal_recheck")
+            if (_violations(drc_after) - _violations(drc_before)
+                    or drc_after["violationCount"] > drc_before["violationCount"]
+                    or (drc_before["passed"] and not drc_after["passed"])):
+                raise ValueError(f"DRC 恶化 ({drc_before['violationCount']} → {drc_after['violationCount']})")
+            if pcb.read_bytes() != candidate:
+                raise ValueError("复检期间 PCB 被其他程序修改")
+        except Exception as exc:
+            state = "写入前中止"
+            if written:
+                if pcb.is_file() and pcb.read_bytes() == candidate:
+                    _replace_bytes(pcb, original)
+                    rolled_back = True
+                    state = "已回滚 PCB"
+                else:
+                    state = "检测到并发修改，未覆盖当前文件，请人工对照备份"
+            rollback_reason = f"{state}，检查失败: {exc}"
+        for op in operations:
+            if op.status == "planned":
+                if rollback_reason:
+                    op.status = "rolled_back" if rolled_back else ("conflict" if written else "skipped")
+                else:
                     op.status = "applied"
 
         report = FixReport(
             project_path=str(snapshot.project_path),
-            applied=not rolled_back,
+            applied=rollback_reason is None,
             backup_path=str(backup_dir),
             operations=operations,
             untouched_verified=untouched_ok,
@@ -444,6 +518,7 @@ class FixEngine:
                     height_mm=silk.height_mm,
                     layer_id=silk.layer_id,
                     angle=silk.angle,
+                    origin=silk.origin,
                 )
                 sgeom = silkscreen_to_geometry(cand)
                 if outline_poly is not None and not outline_poly.contains(sgeom):

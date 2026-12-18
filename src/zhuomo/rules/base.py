@@ -120,7 +120,7 @@ class RuleEngine:
             for f in findings:
                 f.severity = severity
                 f.category = rule.category
-                f.fixable = auto_fixable
+                f.fixable = f.fixable and auto_fixable
             all_findings.extend(findings)
 
         sev_counts = Counter(f.severity for f in all_findings)
@@ -143,7 +143,7 @@ class RuleEngine:
         elif sem.invalidated_fields:
             semantic_degraded = True
             semantic_degraded_reason = (
-                f"部分语义字段全部被护栏过滤，已局部回退为静态规则: {', '.join(sem.invalidated_fields)}"
+                f"语义字段缺失、类型错误或内容全部无效，已局部回退为静态规则: {', '.join(sem.invalidated_fields)}"
             )
         else:
             semantic_degraded = False

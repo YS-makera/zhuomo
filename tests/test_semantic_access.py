@@ -250,7 +250,7 @@ class SemanticAccessTests(unittest.TestCase):
             # Verify 100%-invalidated critical_nets falls back to static regex on `snap`
             engine = RuleEngine(load_rules_config(), supply_client=default_test_supply_client())
             invalid_crit_ctx = validate_semantic_payload(
-                {"critical_nets": ["GND", "NO_SUCH_NET"]},
+                {"critical_nets": ["GND", "NO_SUCH_NET"], "decoupling_pairs": {}, "power_rail_min_width_mm": {}},
                 known_nets=set(snap.nets),
                 known_designators={c.designator for c in snap.components},
                 snapshot=snap,

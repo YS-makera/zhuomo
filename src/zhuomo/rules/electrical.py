@@ -7,7 +7,10 @@ import re
 from collections import defaultdict
 from typing import Any
 
-from shapely.geometry import LineString, Polygon
+from shapely import STRtree
+from shapely.geometry import LineString, Point, Polygon
+
+from zhuomo.rules.manufacturing import pad_to_geometry
 from shapely.ops import unary_union
 
 from zhuomo.models import (
@@ -29,10 +32,6 @@ def _compile_patterns(patterns: list[str]) -> list[re.Pattern[str]]:
 
 def _matches_any(text: str, compiled: list[re.Pattern[str]]) -> bool:
     return any(p.search(text) for p in compiled)
-
-
-def _point_near(x1: float, y1: float, x2: float, y2: float, tol: float = _CONNECT_TOL_MM) -> bool:
-    return math.hypot(x1 - x2, y1 - y2) <= tol
 
 
 class PowerTraceWidthRule(BaseRule):
@@ -93,29 +92,43 @@ class DanglingNetRule(BaseRule):
         if not tracks:
             return findings
 
-        def _is_anchored(x: float, y: float, layer_id: int, self_id: str) -> bool:
-            for pad in snapshot.pads:
-                if pad.layer_id in (layer_id, 12):
-                    if (
-                        abs(x - pad.x_mm) <= pad.width_mm / 2.0 + _CONNECT_TOL_MM
-                        and abs(y - pad.y_mm) <= pad.height_mm / 2.0 + _CONNECT_TOL_MM
-                    ):
-                        return True
-            for via in snapshot.vias:
-                if math.hypot(x - via.x_mm, y - via.y_mm) <= via.diameter_mm / 2.0 + _CONNECT_TOL_MM:
-                    return True
-            for other in tracks:
-                if other.id == self_id or other.layer_id != layer_id:
-                    continue
-                if _point_near(x, y, other.start_x_mm, other.start_y_mm) or _point_near(
-                    x, y, other.end_x_mm, other.end_y_mm
-                ):
-                    return True
-            return False
+        # Index copper once. A pour boundary does not prove the area was filled:
+        # it can veto deletion, but cannot establish connectivity.
+        shapes = []
+        objects = []
+
+        def add(shape, layer, net, track_id=None, uncertain=False):
+            shapes.append(shape)
+            objects.append((layer, net, track_id, uncertain))
+
+        for pad in snapshot.pads:
+            add(pad_to_geometry(pad), pad.layer_id, pad.net_name)
+        for via in snapshot.vias:
+            add(Point(via.x_mm, via.y_mm).buffer(via.diameter_mm / 2), 12, via.net_name)
+        for pour in snapshot.pours:
+            if len(pour.points_mm) >= 3:
+                add(Polygon(pour.points_mm).buffer(0), pour.layer_id, pour.net_name, uncertain=True)
+        for trk in tracks:
+            line = LineString([(trk.start_x_mm, trk.start_y_mm), (trk.end_x_mm, trk.end_y_mm)])
+            add(line.buffer(max(.001, trk.width_mm / 2)), trk.layer_id, trk.net_name, trk.id)
+        index = STRtree(shapes)
 
         for trk in tracks:
-            start_ok = _is_anchored(trk.start_x_mm, trk.start_y_mm, trk.layer_id, trk.id)
-            end_ok = _is_anchored(trk.end_x_mm, trk.end_y_mm, trk.layer_id, trk.id)
+            start = Point(trk.start_x_mm, trk.start_y_mm)
+            end = Point(trk.end_x_mm, trk.end_y_mm)
+            tol = trk.width_mm / 2 + _CONNECT_TOL_MM
+            corridor = LineString([start, end]).buffer(tol)
+            start_ok = end_ok = False
+            isolated = bool(trk.net_name) and trk.layer_id in (1, 2)
+            for i in index.query(corridor, predicate="intersects"):
+                layer, net, other_id, uncertain = objects[i]
+                if layer not in (trk.layer_id, 12) or other_id == trk.id:
+                    continue
+                isolated = False
+                if uncertain or not net or net != trk.net_name:
+                    continue
+                start_ok |= shapes[i].distance(start) <= tol
+                end_ok |= shapes[i].distance(end) <= tol
             if not start_ok or not end_ok:
                 dangling_pts: list[Point2D] = []
                 if not start_ok:
@@ -130,8 +143,8 @@ class DanglingNetRule(BaseRule):
                         message=f"存在悬空走线 {trk.id}（网络: {trk.net_name or '未命名'}），至少一端未连接焊盘、过孔或其它走线",
                         coordinates_mm=dangling_pts,
                         element_ids=[trk.id],
-                        fixable=True,
-                        suggestion="删除冗余悬空残线或回到编辑器补全连接",
+                        fixable=isolated,
+                        suggestion="确认孤立残线后删除" if isolated else "存在潜在连接或信息不足，仅提示，请在编辑器核对",
                         metadata={"track_id": trk.id, "net": trk.net_name},
                     )
                 )

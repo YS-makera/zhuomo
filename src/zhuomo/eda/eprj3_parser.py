@@ -129,7 +129,8 @@ def serialize_log_file(parsed: ParsedBoardFile) -> str:
     for doc in parsed.documents:
         for rec in doc.records:
             if rec.raw_line:
-                lines.append(rec.raw_line)
+                # EDA may omit the final separator at EOF. It becomes mandatory on append.
+                lines.append(rec.raw_line if rec.raw_line.endswith("|") else rec.raw_line + "|")
             else:
                 lines.append(format_log_line(rec.type, rec.id, rec.ticket, "" if rec.deleted else rec.body))
     return ("\n".join(lines) + "\n") if lines else ""
@@ -367,7 +368,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
         snapshot.components.append(comp_info)
 
         des_attr = attrs.get("Designator")
-        if des_attr and des_attr.get("x") is not None and des_attr.get("y") is not None:
+        if des_attr and des_attr.get("valueVisible", True) and des_attr.get("x") is not None and des_attr.get("y") is not None:
             sx_mil = float(des_attr["x"])
             sy_mil = float(des_attr["y"])
             font_mil = float(des_attr.get("fontSize") or _DEFAULT_FONT_HEIGHT_MIL)
@@ -385,6 +386,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                     height_mm=mil_to_mm(font_mil),
                     layer_id=int(des_attr.get("layerId") or (3 if layer_id == 1 else 4)),
                     angle=float(des_attr.get("angle") or 0.0),
+                    origin=str(des_attr.get("origin") or "CENTER_MIDDLE"),
                 )
             )
 
@@ -538,6 +540,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                         component_id=str(b.get("parentId") or ""),
                         designator=txt,
                         text=txt,
+                        origin=str(b.get("origin") or "CENTER_MIDDLE"),
                         x_mm=mil_to_mm(float(b.get("x", 0.0))),
                         y_mm=mil_to_mm(float(b.get("y", 0.0))),
                         width_mm=mil_to_mm(w_mil),

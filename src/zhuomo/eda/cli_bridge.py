@@ -180,15 +180,18 @@ class LcedaCliBridge:
 
     def run_pcb_drc(self, session_id: str) -> dict[str, Any]:
         """Run native PCB DRC check inside the editor session."""
-        js = (
-            "await eda.pcb_Document.save();"
-            "await new Promise((r) => setTimeout(r, 3000));"
-            "const verbose = await eda.pcb_Drc.check(true, false, true);"
-            "const passed = await eda.pcb_Drc.check(true, false, false);"
-            "return { passed: Boolean(passed), violationCount: Array.isArray(verbose) ? verbose.length : 0, violations: verbose || [] };"
-        )
+        # The legacy verbose API returns groups, not individual violations.
+        js = "return await eda.pcb_Drc.checkDetailed();"
         val = self.invoke(session_id, js, timeout_ms=90000)
-        return val if isinstance(val, dict) else {"passed": False, "violationCount": -1, "raw": val}
+        if not isinstance(val, dict) or val.get("state") not in ("passed", "failed"):
+            raise LcedaCliError("原生 DRC 未完成或不可用，需 EDA 4.1.93+")
+        items = val.get("violations")
+        count = val.get("totalCount")
+        passed = val["state"] == "passed"
+        if (val.get("failedItems") != 0 or not isinstance(items, list)
+                or type(count) is not int or count != len(items) or passed != (count == 0)):
+            raise LcedaCliError("DRC 明细不完整或检查结果不一致")
+        return dict(passed=passed, violationCount=count, violations=items, source="pcb_Drc.checkDetailed")
 
     def save_pcb(self, session_id: str) -> bool:
         js = "await eda.pcb_Document.save(); return true;"

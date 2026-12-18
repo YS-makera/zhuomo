@@ -127,6 +127,7 @@ class SilkscreenInfo:
     height_mm: float
     layer_id: int = 3
     angle: float = 0.0
+    origin: str = "CENTER_MIDDLE"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -273,7 +274,7 @@ class FixOperation:
     before: dict[str, Any]
     after: dict[str, Any]
     reason: str
-    status: str = "planned"  # planned | applied | skipped | rolled_back
+    status: str = "planned"  # planned | applied | skipped | rolled_back | conflict
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
