@@ -90,6 +90,8 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 - **新建 session 里 PCB 图页会卡在 `notLoaded`**：`openDocument` 返回 `undefined` 也不报错。必须先等 `getReadyState()=='ready'` 且 `getAllPcbsInfo()` 非空再开；还不行就 `lceda-pro stop` + 杀掉全部 `lceda-pro` 进程后重开（残留渲染进程会抢画布）
 - **删/建连线后立刻导网表会读到全空**：要先 `save()` → 关文档 → 重开 → 再导（`sch_ManufactureData.getNetlistFile`）
 - **EDA 会在工程目录生成库缓存文件**（32 位十六进制文件名，约 400 KB）：属运行产物，已在 `.gitignore` 忽略，别误提交
+- **原生 DRC 明细的单位是厂商原始单位**（4.1.128 上 1 单位 = 10 mil，`minDistance 0.4921` 即 4.92 mil），报错文案已标注「EDA 原始单位」；写文档或拼日志时不要当毫米用
+- **同身份违规无法逐个追踪物理点**：DRC 明细若有多条同规则同对象记录且没有独立标识，比较器只能按不足量从大到小配对，理论上存在「修掉最差的一条、剩下的其实变差」被漏判的窗口（`08` 文档已声明该限制）
 
 ## 禁止触碰
 

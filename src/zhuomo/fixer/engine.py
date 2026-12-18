@@ -139,7 +139,9 @@ def _severity_groups(result: dict[str, Any]):
 
 def _metric_label(item: dict[str, Any], field: str) -> str:
     value = item.get(field)
-    return "未提供" if value is None else f"{value:.10g}"
+    # 报错面向用户：DRC 明细里的 minDistance/clearance 是厂商原始单位（4.1.128 上 1 单位 = 10 mil），
+    # 直接打印裸数字容易被误读成毫米，这里显式标注单位来源。
+    return "未提供" if value is None else f"{value:.10g}（EDA 原始单位）"
 
 
 def _check_drc_change(before: dict[str, Any], after: dict[str, Any]) -> None:
