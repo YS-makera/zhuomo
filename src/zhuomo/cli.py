@@ -161,6 +161,27 @@ def _emit_env_preflight(lceda_path: str | None) -> None:
     print(f"[预检] 嘉立创 EDA 未连接（{reason}）。只读检查继续；如需 DRC 联动请先启动客户端。", file=sys.stderr)
 
 
+def _skill_status() -> dict[str, str]:
+    """Compare managed Skill copies without updating user files."""
+    source = _locate_skill_file()
+    statuses = {}
+    for host in ("agents", "claude"):
+        path = Path.home() / f".{host}/skills/zhuomo/SKILL.md"
+        try:
+            if not source:
+                status = "unavailable"
+            elif not path.is_file():
+                status = "missing"
+            elif path.read_text(encoding="utf-8-sig") == source.read_text(encoding="utf-8-sig"):
+                status = "current"
+            else:
+                status = "outdated"
+        except (OSError, UnicodeError):
+            status = "unreadable"
+        statuses[host] = status
+    return statuses
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     bridge = LcedaCliBridge(executable=args.lceda_path)
     eda_status = bridge.doctor()
@@ -177,6 +198,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "lceda_pro": eda_status,
         "providers_configured": [p["id"] for p in providers if p["configured"]],
         "providers_total": len(providers),
+        "skills": _skill_status(),
     }
 
     if args.json:
@@ -188,6 +210,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         print(f"- 端点状态: available={eda_status.get('available')}, connected={eda_status.get('connected')}, endpoint={eda_status.get('endpoint')}")
         if eda_status.get("error"):
             print(f"- 提示: {eda_status['error']}")
+        for host, status in payload["skills"].items():
+            print(f"- Skill ~/.{host}/skills/zhuomo: {status}")
         cfg_list = payload["providers_configured"]
         print(f"- 已配置模型厂商 ({len(cfg_list)}/{len(providers)}): {', '.join(cfg_list) if cfg_list else '暂无（将使用静态规则）'}")
     return 0
@@ -236,7 +260,10 @@ def _load_snapshot_checked(project: str | Path) -> Any:
 
 def _cmd_summary(args: argparse.Namespace) -> int:
     snapshot = _load_snapshot_checked(args.project)
-    summary = build_circuit_summary(snapshot, max_components=args.max_components)
+    try:
+        summary = build_circuit_summary(snapshot, max_components=args.max_components, offset=args.offset)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     if args.json:
         print(json.dumps(summary, indent=2, ensure_ascii=False))
         return 0
@@ -307,17 +334,20 @@ def _cmd_check(args: argparse.Namespace) -> int:
     only_rules = set(args.rules) if args.rules else None
     engine = RuleEngine(cfg, supply_client=supply_client)
     report = engine.run(snapshot, semantic=semantic, only_rules=only_rules)
+    baseline = None
+    if semantic.is_model_driven:
+        electrical = {r.rule_id for r in engine.rules if r.category == "electrical"}
+        baseline = engine.run(snapshot, semantic=build_static_semantic_context(snapshot, cfg),
+                              only_rules=electrical if only_rules is None else electrical & only_rules)
+        for finding, state in report.compared_findings(baseline):
+            if state in ("仅静态", "仅语义"):
+                report.review_items.append(f"{state} · {finding.rule_id} · {finding.message}")
     if args.html:
         from zhuomo.reporting.html_report import render_html
 
         target = Path(args.html)
         if target.suffix.lower() != ".html" or (args.output and Path(args.output).resolve() == target.resolve()):
             raise SystemExit("--html 请指定独立的 .html 文件")
-        baseline = None
-        if semantic.is_model_driven:
-            electrical = {r.rule_id for r in engine.rules if r.category == "electrical"}
-            baseline = engine.run(snapshot, semantic=build_static_semantic_context(snapshot, cfg),
-                                  only_rules=electrical if only_rules is None else electrical & only_rules)
         target.write_text(render_html(snapshot, report, baseline, args.offline_supply), encoding="utf-8")
     rendered = format_check_report(report, as_json=args.json)
 
@@ -460,8 +490,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_sum = sub.add_parser("summary", help="导出精简电路摘要（供宿主 Agent 零配置生成语义标注）")
     p_sum.add_argument("project", help="工程目录或 .eprj3 文件路径")
-    p_sum.add_argument("--max-components", type=int, default=200, help="最多导出的器件数量（默认 200，优先保留 U*/C*）")
+    p_sum.add_argument("--max-components", type=int, default=None, help="默认导出全部器件，指定上限仅供预览，优先保留 U*/C*")
     p_sum.add_argument("--json", action="store_true", help="输出 JSON")
+    p_sum.add_argument("--offset", type=int, default=0, help="按器件偏移分页，从 0 开始")
     p_sum.set_defaults(func=_cmd_summary)
 
     p_chk = sub.add_parser("check", help="只读运行 12 条投板前检查规则")

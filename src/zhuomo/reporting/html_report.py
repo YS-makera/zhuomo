@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from collections import Counter
 from html import escape
 
 from zhuomo.models import BoardSnapshot, CheckReport
@@ -41,33 +40,18 @@ def _board_svg(board):
 
 
 def render_html(board: BoardSnapshot, report: CheckReport, baseline: CheckReport | None, offline: bool) -> str:
-    def key(f):
-        return f.rule_id, tuple(sorted(f.element_ids)), tuple((p.x_mm, p.y_mm) for p in f.coordinates_mm)
-
     def row(f, state):
         return dict(rule=f.rule_id, message=f.message, suggestion=f.suggestion, severity=f.severity,
                     state=state, fixable=f.fixable, points=[[p.x_mm, -p.y_mm] for p in f.coordinates_mm])
 
-    rows = []
-    prior = Counter(key(f) for f in baseline.findings) if baseline else Counter()
-    for f in report.findings:
-        state = "当前"
-        if baseline and f.category == "electrical":
-            state = "共同" if prior[key(f)] else "仅语义"
-            if prior[key(f)]:
-                prior[key(f)] -= 1
-        rows.append(row(f, state))
-    if baseline:
-        for f in baseline.findings:
-            if prior[key(f)]:
-                rows.append(row(f, "仅静态"))
-                prior[key(f)] -= 1
+    rows = [row(f, state) for f, state in report.compared_findings(baseline)]
     rows.sort(key=lambda r: (r["state"] not in ("仅语义", "仅静态"),
                              {"error": 0, "warning": 1, "info": 2}.get(r["severity"], 3)))
     view, svg = _board_svg(board)
     data = dict(name=board.project_path.name, count=len(report.findings), parts=len(board.components),
                 layers=board.layer_count, mode=report.mode, offline=offline, rows=rows,
                 reason=report.semantic_degraded_reason, notes=report.semantic_context.notes,
+                reviews=report.review_items, evidence=report.semantic_context.evidence_lines(),
                 compared=baseline is not None, rules=report.stats["rules_executed"])
     payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
     return _PAGE.replace("@VIEW@", view).replace("@BOARD@", svg).replace("@DATA@", payload)
@@ -97,12 +81,14 @@ aside nav{border-bottom:1px solid #dbe3e0}input{width:46%;cursor:text}select{max
 .item{display:block;width:100%;border:1px solid transparent;border-bottom-color:#e6ece9;text-align:left;padding:12px;overflow-wrap:anywhere}
 .item.active{background:#e8f6f0;border-color:#379c83}.item span{font-size:12px;color:#986018}.item.info span{color:#2f6199}.item.error span{color:#ae3333}
 .item small{display:block;color:#14705d}.pin{cursor:pointer}details{margin:16px 0;background:white;border-radius:12px;padding:14px 18px}
-summary{cursor:pointer;font-weight:bold}#notes{white-space:pre-wrap;overflow-wrap:anywhere}
+summary{cursor:pointer;font-weight:bold}#notes{white-space:pre-wrap}#notes,#reviewList{overflow-wrap:anywhere}
 @media(max-width:850px){section{grid-template-columns:1fr}#list{height:340px}main{padding:14px}.canvas{min-height:230px}}
 </style>
 <main>
 <header><i></i><b>琢磨 Zhuomo</b> / 投板前检查 <small>离线报告　·　只读</small></header>
 <h1 id="project"></h1><div class="bar"><strong id="count"></strong><span id="source" class="tag"></span><span id="meta" class="muted"></span></div>
+<details id="review" open style="background:#fff5df;border:1px solid #edd7a7">
+<summary id="reviewTitle"></summary><ul id="reviewList"></ul></details>
 <section>
 <article><nav><b>PCB 定位图</b><div><button id="zoom">聚焦选中</button> <button id="reset">全板</button></div></nav>
 <div class="canvas"><svg id="pcb" viewBox="@VIEW@" xmlns="http://www.w3.org/2000/svg">@BOARD@<g id="pins"></g></svg></div>
@@ -122,10 +108,15 @@ const box=el('pcb').getAttribute('viewBox').split(' ').map(Number), size=Math.ma
 const labels={warning:'警告',info:'提示',error:'错误'}, diff=r=>r.state.startsWith('仅');
 const total=state=>data.rows.filter(r=>r.state===state).length;
 put('project',data.name);put('count',data.count+' 条当前告警');
-put('source',({static:'静态规则',ai:'模型接口','host-agent':'宿主 Agent'})[data.mode]+(data.reason&&data.compared?' · 局部回退':''));
+put('source',({static:'静态规则',ai:'模型接口','host-agent':'宿主 Agent'})[data.mode]+(data.reason&&data.compared?' · 输入有降级':''));
 put('meta',data.parts+' 颗器件　/　'+data.layers+' 层　/　'+data.rules+' 条规则　/　'+(data.offline?'未联网查料':'已启用联网查料'));
 put('delta',data.compared?'电气对照　仅语义 '+total('仅语义')+'　仅静态 '+total('仅静态'):'无语义对照');
-put('notes',[...new Set([data.reason,...data.notes].filter(Boolean))].join('\n')||'本次检查没有额外备注。');
+el('review').hidden=!data.reviews.length;
+put('reviewTitle','需人工复核 · '+data.reviews.length+' 项（不计入告警）');
+for(const item of data.reviews){
+ const li=document.createElement('li');li.textContent=item;el('reviewList').append(li);
+}
+put('notes',[...new Set([data.reason,...data.evidence,...data.notes].filter(Boolean))].join('\n')||'本次检查没有额外备注。');
 let selected,visible=[],zoom=false;
 function select(r,scroll=false){
  selected=r;

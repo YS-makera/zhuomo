@@ -4,7 +4,7 @@
 
 ## 一句话
 
-已在 EDA 4.1.128 验证 555 临时副本的 C1 冲突注入、修复和原生 DRC。其余四类修复需在当前版本补实测。
+阶段 2.5 已通过 555 固定输入与错误输入回放，两份宿主 Skill 已同步。此前已在 EDA 4.1.128 验证 555 临时副本的 C1 冲突注入、修复和原生 DRC。其余四类修复需在当前版本补实测。
 
 **方向定调（勿偏）**：AI 负责语义与决策输入（关键网络、去耦配对、电源轨线宽、替代料排序、自然语言配置），这是本项目的不可替代部分；Python 负责几何计算、最终比较、落盘与回滚，这是防幻觉红线。无 Key 或 `--static-only` 时降级为静态正则，属**对照组**，不是产品的替代形态。
 
@@ -20,7 +20,7 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 55 tests ... OK
+Ran 71 tests ... OK
 Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
@@ -55,15 +55,15 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 
 **零配置宿主 Agent 语义接入落地（提案 07 P0+P1+P2，2026-12-16）**：
 - **P0 显式语义来源与降级可见性**：`CheckReport.to_dict()` 新增 `semantic_source`（`"ai" | "host-agent" | "static"`）、`semantic_degraded`、`semantic_degraded_reason`，Markdown 报告头同步展示语义来源与降级提示，不向 `findings` 注入 `skipped` 条目（保持干净板 0 误报）。
-- **P1 零配置 `summary` + `--semantic` 协议与护栏**：新增 `zhuomo summary <proj> [--max-components 200] [--json]`（按 `U* -> C* -> 其他` 优先级截断并输出 `total_components` / `truncated`）；`zhuomo check --semantic <file | ->` 注入外部语义 JSON 并严格校验冲突（与 `--static-only`/`--provider`/`--base-url`/`--model` 冲突、损坏 JSON、非 dict 均非零退出；环境变量 Key 存在时以 `--semantic` 优先）；`validate_semantic_payload()` 补齐 `known_nets` 对 `power_rail_min_width_mm` 校验、关键网络排除电源/地、去耦电容需以 `C*` 开头且与芯片共享非地网络，全部 3 条语义电气规则已统一认 `"ai"` 与 `"host-agent"` 且尊重模型给出的合法空列表/空对象；`skill/SKILL.md` 已同步零配置执行顺序。
+- **P1 与阶段 2.5**：宿主用 `summary --json` 读取完整器件和引脚，可用 `--max-components` 与 `--offset` 分页。直接 API 一次发送全量摘要。通过 `check --semantic <file | ->` 输入配对映射或含网络、脚号与理由的数组。校验供电证据，部分无效时保留有效项，整项失效回退。JSON、Markdown、HTML 同时列出静态与语义的独有项。555 实板回放拒绝定时 C3 和目标 R4，C5 到 U1.8 VDD 为 12.32 mm。未连接编辑器，未跑新 DRC。
 - **P2 自定义 OpenAI 兼容端点**：`zhuomo check` / `nl-config` 新增 `--base-url` 与 `--model`，`OpenAICompatClient` 支持本地/免鉴权网关（如 Ollama `http://127.0.0.1:11434/v1`）且无 Key 时不发送空 `Authorization` 头。
 
 接手方式：读本文件 + `docs/项目日志.md` 顶部 3 条，不要通读历史。
 
 ## 下一步（按优先级）
 
-1. 用宿主 Agent（`summary` + `--semantic`）或配置 1 家 Key（DeepSeek）在真实板子上做对照验证，并把结果写进 README —— 完成「AI 不可替代」硬证据
-2. 立创开源广场 3 块公开工程只读对照，统计误报（真实 `.eprj3` 解析与真机 DRC 已用自建探针工程联调通过）
+1. 先选第一块开源广场工程冻结人工标注，记录版本与哈希，再做静态和宿主盲测。扩展至三板，逐项记录误报、漏报、待复核。
+2. 同版本同输入先实测一家模型厂商，独立评判任务正确性，再逐家扩展申报的六家。本机当前 0/6 配置，固定输入回放不算厂商通过。
 3. 录 5~8 分钟演示视频，终端必须可见
 
 ## 已知坑

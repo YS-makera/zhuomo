@@ -17,14 +17,35 @@ AI 提供关键网络、去耦配对与线宽建议，Python 做几何比较、�
 
 运行下方「3 分钟验证」后用浏览器打开 `check.html`。可以点选焊盘附近的告警，按位号搜索，或切换到局部视图。文件自带脚本和板图，可离线阅读。报告含工程名、布局及模型备注，分享前请审阅内容。
 
-已有语义标注时运行 `zhuomo check <工程> --semantic labels.json --offline-supply --html compare.html`。报告在同一份快照上重跑静态电气规则。选「差异」同时查看新增和消失的告警。按规则、图元和位置匹配，未比较同一告警的措辞变化。
+已有语义标注时运行 `zhuomo check <工程> --semantic labels.json --offline-supply --html compare.html`。报告在同一份快照上重跑静态电气规则。选「差异」同时查看新增和消失的告警。按规则、图元、位置及去耦目标网络与脚号匹配，未比较同一告警的措辞变化。
+
+### 判断一条配对是否可信
+
+执行 `zhuomo summary <工程> --json`，先读器件的 `pins`。默认列出全部器件。大板可加 `--max-components 100 --offset 0`，按 `next_offset` 续读到 null，再汇总标注。直接调用模型会一次发送完整摘要，可能超出上下文。可用分页宿主流程处理大板。
+
+以下是一个配对的格式示例。线宽按实际负载核定。
+
+```json
+{
+  "critical_nets": [],
+  "decoupling_pairs": [
+    {"capacitor":"C5","target":"U1","power_net":"VBAT","target_pin":"8","reason":"100 nF 跨接 VBAT 与 GND，8 脚是 VDD"}
+  ],
+  "power_rail_min_width_mm": {"VBAT":0.5}
+}
+```
+
+兼容旧映射 `{"C5":"U1"}`。用 `check --semantic` 回放时，检查 `semantic_context.pair_evidence` 中的网络、脚名、理由和不确定性。自动采纳范围是 C 编号电容与 U/IC 编号芯片。缺脚名时只对可识别电源网按同网焊盘估算。距离为焊盘中心直线距离，实际回路须另查。部分输入被拒时保留合法配对，整项失效时回退静态规则。完整输入中的明确空集合仍有效。
+
+查看 `review_items` 复核被拒输入、估算和两种检查的差异。它们单独计数，不能仅凭告警减少判定质量提高。`zhuomo doctor --json` 中 `skills` 可检查本机两份 Skill 与仓库版本是否一致。
 
 ### 555 呼吸灯复核 · 2026-12-18
 
 | 实验 | 结果 | 能证明什么 |
 | --- | --- | --- |
 | 原板离线静态检查 | 2 条去耦提示，0 条丝印冲突 | 按真实 LEFT_BOTTOM 锚点计算包围盒，旧算法把锚点当中心产生 18 条疑似冲突 |
-| 固定语义回放 | 3 条去耦提示，多出 C1 → U2，最近同网焊盘距离 10.54 mm | 配对可改变检查范围。U2 的 VCC 与 CE 同网，仍需复核目标脚。未进行独立模型盲测 |
+| 固定语义回放 | 3 条提示。C1 → U2.4 VCC 10.54 mm，C2 → U2.5 BAT 26.45 mm，C5 → U1.8 VDD 12.32 mm | C1 仅语义命中。C2 可能为电池端滤波。C5 已排除同网 RESET。未进行独立模型盲测 |
+| 混合错误标注 | 拒绝 C3 → U1 和 C1 → R4，保留 C5 → U1 | C3 接 TRIG、THRES，R4 不符合目标芯片角色。C2 作为仅静态提示保留在复核区 |
 | 临时副本单点注入 | C1 丝印坐标从 (15,22) 移到 (15,23) mm，冲突 1 → 0 | 4.1.128 原生 DRC 前后 0 违规，非目标有效记录一致，原板哈希未变 |
 
 样例原板在严格格式校验下已有 5 项缺字段；`format validate --lenient true` 前后均为 0 错误、5 警告、1 提示。文字几何按包围盒估算，未验证实际制板效果。
@@ -223,7 +244,7 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板覆盖五类。555 临时副本给 C1 注入丝印冲突，修复后 1 → 0，原生 DRC 前后均为 0。其余四类仍需在当前版本逐项实测 | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（55 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（71 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 待下载公开工程实测 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 待配置 API Key 后实测 | `zhuomo providers --verify <proj>` |
 

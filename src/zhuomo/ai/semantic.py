@@ -5,12 +5,20 @@ from __future__ import annotations
 import json
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
 from zhuomo.ai.providers import OpenAICompatClient, ProviderError
 from zhuomo.models import BoardSnapshot, SemanticContext
+
+SEMANTIC_PROMPT = (
+    "你是资深硬件 PCB 审查工程师。请阅读电路器件与网络摘要，输出严格 JSON 对象（不要输出多余解释）：\n"
+    '1. "critical_nets": 字符串数组，仅列出高速/时钟/差分/射频等需要完整参考地平面的关键网络。\n'
+    '2. "decoupling_pairs": 数组，每项包含 capacitor、target、power_net、target_pin（字符串脚号）、reason。按 pins 核对供电脚，排除定时、耦合、晶振负载和使能脚，无法判断时在 notes 说明。\n'
+    '3. "power_rail_min_width_mm": 对象 {电源网络名: 建议最小线宽(mm)}，结合下游负载芯片合理估算（如小电流控制 0.25mm，主控/驱动 0.5~1.0mm）。\n'
+    '4. "notes": 简短说明数组。'
+)
 
 _GND_NET_RE = re.compile(
     r"^(?:[APDSC]?GND(?:\d+|_[A-Z0-9]+)?|VSS(?:_[A-Z0-9]+)?)$",
@@ -57,9 +65,13 @@ def _build_nets_by_comp(snapshot: BoardSnapshot) -> dict[str, set[str]]:
     return nets_by_comp
 
 
-def build_circuit_summary(snapshot: BoardSnapshot, max_components: int = 200) -> dict[str, Any]:
+def build_circuit_summary(snapshot: BoardSnapshot, max_components: int | None = None, offset: int = 0) -> dict[str, Any]:
     """Build a compact circuit summary (prioritized components + net connections) for semantic inference."""
     nets_by_comp = _build_nets_by_comp(snapshot)
+    pins = defaultdict(list)
+    for pad in snapshot.pads:
+        if pad.net_name:
+            pins[pad.component_id].append(dict(number=pad.pad_number, name=pad.pin_name, net=pad.net_name))
     ordered_components = sorted(
         snapshot.components,
         key=lambda c: _component_priority(c.designator),
@@ -72,16 +84,21 @@ def build_circuit_summary(snapshot: BoardSnapshot, max_components: int = 200) ->
             "mfg_part": c.manufacturer_part,
             "lcsc": c.lcsc_part,
             "nets": sorted(nets_by_comp.get(c.designator, set())),
+            "pins": pins[c.id],
         }
         for c in ordered_components
     ]
-    limit = max(1, int(max_components))
+    if offset < 0 or (max_components is not None and max_components < 1):
+        raise ValueError("offset 须非负且 max_components 须为正整数")
+    stop = len(comps) if max_components is None else offset + max_components
     return {
         "layer_count": snapshot.layer_count,
         "nets": snapshot.nets,
         "total_components": len(comps),
-        "truncated": len(comps) > limit,
-        "components": comps[:limit],
+        "offset": offset,
+        "next_offset": stop if stop < len(comps) else None,
+        "truncated": offset > 0 or stop < len(comps),
+        "components": comps[offset:stop],
     }
 
 
@@ -110,19 +127,105 @@ def build_static_semantic_context(
     )
 
 
+def _supply_name(pin):
+    return re.fullmatch(r"(?:[ADPV]?V(?:CC|DD)|V(?:IN|BUS|BAT|SYS)|BAT|PVIN|AVIN)(?:[0-9]+|_\w+)?",
+                        pin["name"].strip(), re.I)
+
+
+def resolve_supply(cap_nets, target_pins, rail="", pin=""):
+    """Return PCB-derived candidates, never treat an asserted net as proof of supply."""
+    shared = [p for p in target_pins if p["net"] in cap_nets and not _is_gnd_net(p["net"])]
+    if not shared:
+        raise ValueError("没有可核对的共用非地网络")
+    if rail:
+        shared = [p for p in shared if p["net"].upper() == rail.upper()]
+        if not shared:
+            raise ValueError(f"声明的 {rail} 不是共用非地网络")
+    if pin:
+        shared = [p for p in shared if pin.upper() in (p["name"].upper(), p["number"].upper())]
+        if not shared:
+            raise ValueError(f"引脚 {pin} 不在共用网络上")
+
+    named = [p for p in shared if _supply_name(p)]
+    candidates = named or [p for p in shared if not p["name"] and _POWER_NET_RE.match(p["net"])]
+    if not candidates:
+        signals = ", ".join(f'{p["net"]}/{p["name"] or "?"}' for p in shared)
+        raise ValueError(f"{signals} 无法确认供电脚，可能是信号或定时网络")
+    if len({p["net"] for p in candidates}) != 1:
+        raise ValueError("多个供电网络符合条件，请明确 power_net")
+    net = candidates[0]["net"]
+    uncertainty = []
+    if not named:
+        uncertainty.append("缺少引脚名，仅按同网焊盘估算")
+    if not any(_is_gnd_net(n) for n in cap_nets):
+        uncertainty.append("未识别电容接地端")
+    if any(p["name"].upper() in ("BAT", "VBAT") for p in candidates):
+        uncertainty.append("电池端可能承担滤波用途")
+    if len(candidates) > 1:
+        uncertainty.append("多个同网候选脚，取最近距离")
+    return dict(power_net=net, pins=candidates, uncertainty=uncertainty)
+
+
+def _pair_entries(raw):
+    if isinstance(raw, dict):
+        return [dict(capacitor=k, target=v) for k, v in raw.items()]
+    return raw
+
+
+def _check_pairs(raw, components, known_des_ci):
+    pairs, evidence, reviews = {}, {}, []
+    dropped = 0
+    entries = _pair_entries(raw)
+    counts = Counter(str(row.get("capacitor", "")).strip().upper()
+                     for row in entries if isinstance(row, dict))
+    for item in entries:
+        row = item if isinstance(item, dict) else {}
+        cap_key = str(row.get("capacitor", "")).strip().upper()
+        ic_key = str(row.get("target", "")).strip().upper()
+        cap = known_des_ci.get(cap_key, cap_key)
+        ic = known_des_ci.get(ic_key, ic_key)
+        try:
+            if not cap or not ic or cap not in components or ic not in components:
+                raise ValueError("位号不存在或拓扑不可用")
+            if counts[cap_key] > 1:
+                raise ValueError("同一电容重复标注，请明确唯一目标")
+            if not re.match(r"^C\d", cap_key) or not re.match(r"^(U|IC)\d", ic_key):
+                raise ValueError("需核对器件角色，当前仅自动采纳 C 编号电容与 U/IC 编号芯片")
+            if any(not isinstance(row.get(k, ""), str) for k in ("power_net", "reason")):
+                raise ValueError("power_net 和 reason 应为文本")
+            pin = row.get("target_pin", "")
+            if not isinstance(pin, (str, int)) or isinstance(pin, bool):
+                raise ValueError("target_pin 应为引脚名或编号")
+            info = resolve_supply(components[cap]["nets"], components[ic].get("pins", []),
+                                  row.get("power_net", "").strip(), str(pin).strip())
+            info.update(target=ic, reason=row.get("reason", "").strip())
+            evidence[cap] = info
+            pairs[cap] = ic
+            if info["uncertainty"]:
+                reviews.append(f"{cap} → {ic} 需复核：" + "，".join(info["uncertainty"]))
+        except ValueError as exc:
+            dropped += 1
+            reviews.append(f"{cap or '?'} → {ic or '?'} 未采纳：{exc}")
+    return pairs, evidence, reviews, dropped
+
+
 def validate_semantic_payload(
     payload: dict[str, Any],
     known_nets: set[str],
     known_designators: set[str],
     *,
     snapshot: BoardSnapshot | None = None,
+    summary: dict[str, Any] | None = None,
     source: str = "ai",
 ) -> SemanticContext:
     """Validate and sanitize AI / host-agent JSON output into a SemanticContext with topological guardrails."""
     known_nets_ci = {n.upper(): n for n in known_nets}
     known_des_ci = {d.upper(): d for d in known_designators}
-    nets_by_comp = _build_nets_by_comp(snapshot) if snapshot is not None else {}
-    has_pad_topology = snapshot is not None and len(snapshot.pads) > 0
+    if summary is None and snapshot is not None:
+        summary = build_circuit_summary(snapshot)
+    rows = (summary or {}).get("components", [])
+    counts = Counter(c["designator"].upper() for c in rows)
+    components = {c["designator"]: c for c in rows if counts[c["designator"].upper()] == 1}
 
     crit_dropped = 0
     pairs_dropped = 0
@@ -159,39 +262,18 @@ def validate_semantic_payload(
         invalidated_fields.append("critical_nets")
 
     raw_pairs = payload.get("decoupling_pairs")
-    if not isinstance(raw_pairs, dict):
+    # A partial response with no pairs cannot reliably opt out of the static baseline.
+    incomplete_empty = not raw_pairs and (
+        not isinstance(payload.get("critical_nets"), list)
+        or not isinstance(payload.get("power_rail_min_width_mm"), dict)
+    )
+    if not isinstance(raw_pairs, (dict, list)) or incomplete_empty:
         invalidated_fields.append("decoupling_pairs")
-        pairs_dropped += 1
         raw_pairs = {}
-
-    pairs: dict[str, str] = {}
-    for cap, ic in raw_pairs.items():
-        cap_s, ic_s = str(cap).strip(), str(ic).strip()
-        if not cap_s or not ic_s:
-            pairs_dropped += 1
-            continue
-        if known_designators:
-            cap_canon = known_des_ci.get(cap_s.upper())
-            ic_canon = known_des_ci.get(ic_s.upper())
-            if cap_canon is None or ic_canon is None:
-                pairs_dropped += 1
-                continue
-        else:
-            cap_canon, ic_canon = cap_s, ic_s
-
-        if cap_canon.upper() == ic_canon.upper() or not cap_canon.upper().startswith("C"):
-            pairs_dropped += 1
-            continue
-
-        if has_pad_topology:
-            cap_non_gnd = {n.upper() for n in nets_by_comp.get(cap_canon, set()) if not _is_gnd_net(n)}
-            ic_non_gnd = {n.upper() for n in nets_by_comp.get(ic_canon, set()) if not _is_gnd_net(n)}
-            if not (cap_non_gnd & ic_non_gnd):
-                pairs_dropped += 1
-                continue
-
-        pairs[cap_canon] = ic_canon
-    if len(raw_pairs) > 0 and not pairs:
+        pairs_dropped = 1
+    pairs, evidence, reviews, rejected = _check_pairs(raw_pairs, components, known_des_ci)
+    pairs_dropped += rejected
+    if raw_pairs and not pairs:
         invalidated_fields.append("decoupling_pairs")
 
     raw_pwr = payload.get("power_rail_min_width_mm")
@@ -200,6 +282,7 @@ def validate_semantic_payload(
         pwr_dropped += 1
         raw_pwr = {}
 
+    pin_rails = {p["net"] for c in rows for p in c.get("pins", []) if _supply_name(p)}
     rails: dict[str, float] = {}
     for net, w in raw_pwr.items():
         net_s = str(net).strip()
@@ -213,6 +296,10 @@ def validate_semantic_payload(
                 continue
         else:
             canonical = net_s
+        if _is_gnd_net(canonical) or (canonical not in pin_rails and not _POWER_NET_RE.match(canonical)):
+            reviews.append(f"{canonical} 线宽未采纳：未识别为电源网络或芯片供电端，请核对用途")
+            pwr_dropped += 1
+            continue
         if isinstance(w, bool):
             pwr_dropped += 1
             continue
@@ -251,6 +338,8 @@ def validate_semantic_payload(
         notes=notes,
         source=source,
         dropped_count=dropped_count,
+        pair_evidence=evidence,
+        review_items=reviews,
         invalidated_fields=invalidated_fields,
     )
 
@@ -301,20 +390,13 @@ def annotate_circuit_with_ai(
         )
 
     summary = build_circuit_summary(snapshot)
-    system_prompt = (
-        "你是资深硬件 PCB 审查工程师。请阅读电路器件与网络摘要，输出严格 JSON 对象（不要输出多余解释）：\n"
-        '1. "critical_nets": 字符串数组，仅列出高速/时钟/差分/射频等需要完整参考地平面的关键网络。\n'
-        '2. "decoupling_pairs": 对象 {电容位号: 芯片位号}，仅包含真正用于电源去耦的电容，排除晶振负载电容和信号耦合电容。\n'
-        '3. "power_rail_min_width_mm": 对象 {电源网络名: 建议最小线宽(mm)}，结合下游负载芯片合理估算（如小电流控制 0.25mm，主控/驱动 0.5~1.0mm）。\n'
-        '4. "notes": 简短说明数组。'
-    )
     try:
-        payload = client.chat_json(system_prompt, json.dumps(summary, ensure_ascii=False))
+        payload = client.chat_json(SEMANTIC_PROMPT, json.dumps(summary, ensure_ascii=False))
         return validate_semantic_payload(
             payload,
             known_nets=set(snapshot.nets),
             known_designators={c.designator for c in snapshot.components},
-            snapshot=snapshot,
+            summary=summary,
             source="ai",
         )
     except (ProviderError, ValueError) as exc:

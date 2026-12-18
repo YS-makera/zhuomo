@@ -32,12 +32,14 @@ def format_check_report(report: CheckReport, as_json: bool = False) -> str:
         reason = report.semantic_degraded_reason or "未启用模型语义标注，电气规则退化为静态规则"
         if sem.source == "static":
             affected_rules = list(_ALL_SEMANTIC_RULES)
-        else:
+        elif sem.invalidated_fields:
             affected_rules = [
                 _FIELD_TO_RULE[f] for f in sem.invalidated_fields if f in _FIELD_TO_RULE
-            ] or list(_ALL_SEMANTIC_RULES)
+            ]
+        else:
+            affected_rules = []
         lines.append(
-            f"- 语义降级提示: {reason}（受影响规则: {' / '.join(affected_rules)}）"
+            f"- 语义降级提示: {reason}" + (f"（受影响规则: {' / '.join(affected_rules)}）" if affected_rules else "")
         )
     else:
         summary_line = (
@@ -50,8 +52,16 @@ def format_check_report(report: CheckReport, as_json: bool = False) -> str:
         lines.append(summary_line)
     lines.append("")
 
+    if report.review_items:
+        lines.append("## 需人工复核（不计入告警）")
+        lines.extend(f"- {item}" for item in report.review_items)
+        lines.append("")
+    if sem.pair_evidence:
+        lines.append("## 去耦配对依据")
+        lines.extend(f"- {line}" for line in sem.evidence_lines())
+        lines.append("")
     if not report.findings:
-        lines.append("未发现问题（0 findings）。")
+        lines.append("当前规则命中 0 条，仍有待复核项。" if report.review_items else "未发现问题（0 findings）。")
     else:
         ordered = sorted(report.findings, key=lambda f: _SEVERITY_ORDER.get(f.severity, 9))
         lines.append("| 级别 | 规则 ID | 可修 | 坐标 (mm) | 说明 |")

@@ -10,6 +10,7 @@ from typing import Any
 from shapely import STRtree
 from shapely.geometry import LineString, Point, Polygon
 
+from zhuomo.ai.semantic import resolve_supply
 from zhuomo.rules.manufacturing import pad_to_geometry
 from shapely.ops import unary_union
 
@@ -159,7 +160,8 @@ class CriticalRefGndRule(BaseRule):
         min_cov = float(rule_cfg.get("min_ref_coverage", 0.95))
         patterns = _compile_patterns(list(rule_cfg.get("critical_net_patterns", [])))
 
-        if semantic.is_model_driven and "critical_nets" not in semantic.invalidated_fields:
+        use_model = semantic.is_model_driven and "critical_nets" not in semantic.invalidated_fields
+        if use_model:
             critical_set = {n.upper() for n in semantic.critical_nets}
             is_critical = lambda net: net.upper() in critical_set
         else:
@@ -197,7 +199,7 @@ class CriticalRefGndRule(BaseRule):
                             element_ids=[trk.id],
                             fixable=False,
                             suggestion="为关键信号相邻层补充完整 GND 敷铜并避免跨分割",
-                            metadata={"net": net, "coverage": 0.0, "source": semantic.source},
+                            metadata={"net": net, "coverage": 0.0, "source": semantic.source if use_model else "static"},
                         )
                     )
                 continue
@@ -217,7 +219,7 @@ class CriticalRefGndRule(BaseRule):
                         element_ids=[trk.id],
                         fixable=False,
                         suggestion="调整关键信号路径或补全相邻层 GND 敷铜，避免跨越电源分割槽",
-                        metadata={"net": net, "coverage": round(cov, 4), "source": semantic.source},
+                        metadata={"net": net, "coverage": round(cov, 4), "source": semantic.source if use_model else "static"},
                     )
                 )
         return findings
@@ -238,14 +240,19 @@ class DecouplingDistanceRule(BaseRule):
             pads_by_comp[pad.component_id].append(pad)
 
         pairs: list[tuple[ComponentInfo, ComponentInfo]] = []
-        if semantic.is_model_driven and "decoupling_pairs" not in semantic.invalidated_fields:
+        use_model = semantic.is_model_driven and "decoupling_pairs" not in semantic.invalidated_fields
+        if use_model:
             for cap_des, ic_des in semantic.decoupling_pairs.items():
                 cap = comp_by_des.get(cap_des)
                 ic = comp_by_des.get(ic_des)
                 if cap and ic:
                     pairs.append((cap, ic))
         else:
-            ics = [c for c in snapshot.components if c.designator.upper().startswith("U")]
+            ics = [c for c in snapshot.components if re.match(r"^(?:U|IC)\d", c.designator, re.I)]
+            pins_by_ic = {
+                ic.id: [dict(name=p.pin_name, number=p.pad_number, net=p.net_name) for p in pads_by_comp[ic.id]]
+                for ic in ics
+            }
             caps = [
                 c
                 for c in snapshot.components
@@ -261,10 +268,9 @@ class DecouplingDistanceRule(BaseRule):
                 best_ic: ComponentInfo | None = None
                 best_d = float("inf")
                 for ic in ics:
-                    ic_pwr_nets = {
-                        p.net_name for p in pads_by_comp.get(ic.id, []) if p.net_name in cap_pwr_nets
-                    }
-                    if not ic_pwr_nets:
+                    try:
+                        resolve_supply(cap_pwr_nets, pins_by_ic[ic.id])
+                    except ValueError:
                         continue
                     d = math.hypot(cap.x_mm - ic.x_mm, cap.y_mm - ic.y_mm)
                     if d < best_d:
@@ -277,30 +283,42 @@ class DecouplingDistanceRule(BaseRule):
         for cap, ic in pairs:
             cap_pads = pads_by_comp.get(cap.id, [])
             ic_pads = pads_by_comp.get(ic.id, [])
-            min_pair_dist: float | None = None
-            for cp in cap_pads:
-                if not cp.net_name or cp.net_name.upper() in ("GND", "AGND", "DGND"):
+            info = semantic.pair_evidence.get(cap.designator) if use_model else None
+            if not info:
+                try:
+                    info = resolve_supply(
+                        {p.net_name for p in cap_pads if p.net_name},
+                        [dict(name=p.pin_name, number=p.pad_number, net=p.net_name) for p in ic_pads],
+                    )
+                except ValueError:
                     continue
-                for ip in ic_pads:
-                    if ip.net_name == cp.net_name:
-                        d = math.hypot(cp.x_mm - ip.x_mm, cp.y_mm - ip.y_mm)
-                        if min_pair_dist is None or d < min_pair_dist:
-                            min_pair_dist = d
-            if min_pair_dist is None:
-                min_pair_dist = math.hypot(cap.x_mm - ic.x_mm, cap.y_mm - ic.y_mm)
-
+            rail = info["power_net"]
+            allowed = {(p["number"], p["name"]) for p in info["pins"]}
+            distances = [
+                (math.hypot(cp.x_mm - ip.x_mm, cp.y_mm - ip.y_mm), ip)
+                for cp in cap_pads if cp.net_name == rail
+                for ip in ic_pads if ip.net_name == rail and (ip.pad_number, ip.pin_name) in allowed
+            ]
+            if not distances:
+                continue
+            min_pair_dist, target = min(distances, key=lambda pair: pair[0])
+            pin_label = f"{ic.designator}.{target.pad_number} {target.pin_name or '同网焊盘'}"
+            suffix = "，需复核" if info["uncertainty"] else ""
             if min_pair_dist > max_dist + 1e-6:
                 findings.append(
                     Finding(
                         rule_id=self.rule_id,
                         category=self.category,
                         severity="info",
-                        message=f"去耦电容 {cap.designator} 距芯片 {ic.designator} 电源脚 {min_pair_dist:.2f}mm（建议 <= {max_dist:.2f}mm）",
+                        message=f"去耦候选 {cap.designator} → {pin_label}（{rail}）{min_pair_dist:.2f} mm（建议 ≤ {max_dist:.2f} mm{suffix}）",
                         coordinates_mm=[Point2D(cap.x_mm, cap.y_mm)],
                         element_ids=[cap.id, ic.id],
                         fixable=False,
-                        suggestion=f"将去耦电容 {cap.designator} 尽量贴近 {ic.designator} 对应电源引脚摆放",
-                        metadata={"cap": cap.designator, "ic": ic.designator, "distance_mm": round(min_pair_dist, 4), "source": semantic.source},
+                        suggestion=f"先核对 {cap.designator} 的用途与供电回路，再决定是否靠近 {pin_label}。",
+                        metadata={"cap": cap.designator, "ic": ic.designator, "distance_mm": round(min_pair_dist, 4),
+                                  "source": semantic.source if use_model else "static",
+                                  "power_net": rail, "target_pin": target.pad_number,
+                                  "pin_name": target.pin_name, "uncertainty": info["uncertainty"]},
                     )
                 )
         return findings

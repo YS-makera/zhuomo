@@ -193,25 +193,18 @@ def verify_provider(
         record["error"] = f"Missing {client.spec.env_var}"
         return record
 
-    sys_prompt = (
-        "You are a senior PCB engineer. Return ONLY a JSON object with keys: "
-        '"critical_nets" (list of strings), "decoupling_pairs" (object cap->ic), '
-        '"power_rail_min_width_mm" (object net->number), "notes" (list of strings).'
-    )
-    try:
-        res = client.chat_json(sys_prompt, json.dumps(summary_payload, ensure_ascii=False))
-        from zhuomo.ai.semantic import validate_semantic_payload
+    from zhuomo.ai.semantic import SEMANTIC_PROMPT, validate_semantic_payload
 
+    try:
+        res = client.chat_json(SEMANTIC_PROMPT, json.dumps(summary_payload, ensure_ascii=False))
         record["transport_ok"] = True
-        components = {c["designator"]: set(c["nets"]) for c in summary_payload["components"]}
-        ctx = validate_semantic_payload(res, set(summary_payload["nets"]), set(components))
-        invalid_pairs = [cap for cap, ic in ctx.decoupling_pairs.items()
-                         if not ((components.get(cap, set()) & components.get(ic, set()))
-                                 - {"GND", "DGND", "AGND", "PGND", "VSS"})]
-        record["ok"] = not (ctx.invalidated_fields or ctx.dropped_count or invalid_pairs)
+        refs = {c["designator"] for c in summary_payload["components"]}
+        ctx = validate_semantic_payload(res, set(summary_payload["nets"]), refs, summary=summary_payload)
+        record["ok"] = not (ctx.invalidated_fields or ctx.dropped_count or summary_payload.get("truncated"))
+        record["validation"] = dict(notes=ctx.notes, review_items=ctx.review_items,
+                                    truncated=bool(summary_payload.get("truncated")))
         if not record["ok"]:
-            record["error"] = "语义校验未通过"
-            record["validation"] = dict(notes=ctx.notes, invalid_pairs=invalid_pairs)
+            record["error"] = "语义校验未通过或摘要不完整"
         record["duration_ms"] = int((time.monotonic() - t0) * 1000)
         record["response"] = res
     except ProviderError as exc:

@@ -198,6 +198,36 @@ def _parse_sch_attributes(sch_files: list[Path]) -> dict[str, dict[str, str]]:
     return by_designator
 
 
+def _device_pin_names(parsed: ParsedBoardFile) -> dict[str, dict[str, str]]:
+    """Resolve embedded device → symbol → pin number/name. Do not guess ambiguous pins."""
+    symbols = {}
+    devices = {}
+    for doc in parsed.documents:
+        if doc.doc_type == "DEVICE":
+            for (kind, _), rec in doc.active_records().items():
+                if kind == "META" and isinstance(rec.body, dict):
+                    attrs = rec.body.get("attributes")
+                    if isinstance(attrs, dict) and isinstance(attrs.get("Symbol"), str):
+                        devices[doc.uuid] = attrs["Symbol"]
+        elif doc.doc_type == "SYMBOL":
+            active = doc.active_records()
+            pins = {}
+            for (kind, _), rec in active.items():
+                b = rec.body
+                if kind != "ATTR" or not isinstance(b, dict):
+                    continue
+                parent = str(b.get("parentId", ""))
+                if ("PIN", parent) in active and b.get("key") in ("Pin Number", "Pin Name"):
+                    pins.setdefault(parent, {})[b["key"]] = str(b.get("value") or "").strip()
+            names = {}
+            for pin in pins.values():
+                number, name = pin.get("Pin Number"), pin.get("Pin Name")
+                if number and name:
+                    names[number] = name if names.get(number, name) == name else ""
+            symbols[doc.uuid] = names
+    return {device: symbols.get(symbol, {}) for device, symbol in devices.items()}
+
+
 def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
     """Load a full millimeter-normalized BoardSnapshot from an `.eprj3` project."""
     project_dir, pcb_file, sch_files = resolve_project_files(project_path)
@@ -213,6 +243,8 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
 
     parsed = parse_log_file(pcb_file)
 
+    device_pins = _device_pin_names(parsed)
+    component_pins = {}
     footprints: dict[str, dict[str, Any]] = {}
     for doc in parsed.documents:
         if doc.doc_type == "FOOTPRINT":
@@ -300,6 +332,8 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             continue
         b = rec.body
         attrs = comp_attrs.get(rid, {})
+        device = str((attrs.get("Device") or {}).get("value") or "")
+        component_pins[rid] = {} if b.get("pinSwap") else device_pins.get(device, {})
         designator = str((attrs.get("Designator") or {}).get("value") or "")
         footprint_val = str((attrs.get("Footprint") or {}).get("value") or "")
         sch_map = sch_attrs.get(designator, {})
@@ -417,6 +451,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                         component_id=rid,
                         designator=comp_info.designator,
                         pad_number=pnum,
+                        pin_name=component_pins[rid].get(pnum, ""),
                         x_mm=mil_to_mm(cx_mil + rx),
                         y_mm=mil_to_mm(cy_mil + ry),
                         width_mm=mil_to_mm(pw_mil),
@@ -445,6 +480,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                     component_id=cid,
                     designator=comp.designator if comp else str(b.get("designator") or ""),
                     pad_number=pnum,
+                    pin_name=component_pins.get(cid, {}).get(pnum, ""),
                     x_mm=mil_to_mm(float(b.get("centerX", b.get("x", 0.0)))),
                     y_mm=mil_to_mm(float(b.get("centerY", b.get("y", 0.0)))),
                     width_mm=mil_to_mm(float(dp.get("width", b.get("width", 20.0)))),

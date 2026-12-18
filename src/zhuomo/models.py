@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -110,6 +111,7 @@ class PadInfo:
     layer_id: int = 1
     net_name: str = ""
     shape: str = "RECT"
+    pin_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -231,6 +233,16 @@ class SemanticContext:
     source: str = "static"  # "ai" | "host-agent" | "static"
     dropped_count: int = 0
     invalidated_fields: list[str] = field(default_factory=list)
+    pair_evidence: dict[str, dict[str, Any]] = field(default_factory=dict)
+    review_items: list[str] = field(default_factory=list)
+
+    def evidence_lines(self) -> list[str]:
+        lines = []
+        for cap, info in self.pair_evidence.items():
+            pins = ", ".join(f"{p['number']} {p['name'] or '引脚名未知'}" for p in info["pins"])
+            reason = f" · 标注理由：{info['reason']}" if info["reason"] else ""
+            lines.append(f"{cap} → {info['target']} · {info['power_net']} · {pins}{reason}")
+        return lines
 
     @property
     def is_model_driven(self) -> bool:
@@ -290,6 +302,27 @@ class CheckReport:
     stats: dict[str, Any] = field(default_factory=dict)
     semantic_degraded: bool = False
     semantic_degraded_reason: str = ""
+    review_items: list[str] = field(default_factory=list)
+
+    def compared_findings(self, baseline: CheckReport | None):
+        """Compare electrical instances without turning review items into findings."""
+        def key(f):
+            return (f.rule_id, tuple(sorted(f.element_ids)), tuple((p.x_mm, p.y_mm) for p in f.coordinates_mm),
+                    f.metadata.get("power_net"), f.metadata.get("target_pin"))
+
+        prior = Counter(key(f) for f in baseline.findings) if baseline else Counter()
+        for f in self.findings:
+            state = "当前"
+            if baseline and f.category == "electrical":
+                state = "共同" if prior[key(f)] else "仅语义"
+                if prior[key(f)]:
+                    prior[key(f)] -= 1
+            yield f, state
+        if baseline:
+            for f in baseline.findings:
+                if prior[key(f)]:
+                    yield f, "仅静态"
+                    prior[key(f)] -= 1
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -298,6 +331,7 @@ class CheckReport:
             "semantic_source": self.semantic_context.source,
             "semantic_degraded": self.semantic_degraded,
             "semantic_degraded_reason": self.semantic_degraded_reason,
+            "review_items": self.review_items,
             "stats": self.stats,
             "semantic_context": self.semantic_context.to_dict(),
             "drc_summary": self.drc_summary,

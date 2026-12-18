@@ -42,26 +42,26 @@ description: "琢磨 Zhuomo：面向嘉立创 EDA 专业版（lceda-pro CLI + .e
 
 ## 3. 语义标注接口（零配置模式，宿主 Agent 优先使用）
 
-当作为 Skill 被宿主 Agent（Claude Code / Codex / OpenClaw / Cursor / Antigravity 等）调用时，宿主本身就是已登录的大模型，**不需要用户额外配置 `DEEPSEEK_API_KEY` 等环境变量**。请按以下 5 步执行：
+宿主 Agent 可直接推理，无需额外 API Key。下列流程适用阶段 2.5。先检查 `doctor --json` 的 `skills` 字段，若本机副本为 `outdated`，提示用户同步并在新会话加载。
 
-1. **提取精简电路摘要**：
-   执行 `zhuomo summary <工程路径> --json`（输出含 `layer_count`、`nets`、`total_components`、`truncated`、`components`；若 `truncated: true` 说明已按 `U* -> C* -> 其他` 截断）。
-2. **宿主模型生成语义 JSON**：
-   结合 `nets` 与器件连接关系，生成严格 JSON 对象（不要捏造不存在的位号或网络名；低速板确实无关键网络或无芯片去耦电容时，传空数组 `[]` / 空对象 `{}` 即可，规则引擎会尊重你的明确结论）：
+1. 执行 `zhuomo summary <工程路径> --json`。默认包含全部器件，`pins` 给出编号、名称与网络。大板可从 `--max-components 100 --offset 0` 开始，按 `next_offset` 续读至 null。合并后核对 `total_components`，跨页查找供电器件与电容。未读完不可断言没有风险。
+2. 根据实际网络、功能与引脚生成严格 JSON，三个业务字段都要给出。下例仅演示 555 板的一个配对，不可照搬。
+
    ```json
    {
-     "critical_nets": ["USB_DP", "SPI_SCK"],
-     "decoupling_pairs": {"C1": "U1"},
-     "power_rail_min_width_mm": {"VCC": 0.5, "3V3": 0.3},
-     "notes": ["由宿主 Agent 结合电路摘要生成语义标注"]
+     "critical_nets": [],
+     "decoupling_pairs": [
+       {"capacitor":"C5","target":"U1","power_net":"VBAT","target_pin":"8","reason":"C5 跨接 VBAT 与 GND，8 脚是 VDD，4 脚是 RESET"}
+     ],
+     "power_rail_min_width_mm": {"VBAT": 0.5},
+     "notes": ["线宽为演示阈值，须按负载复核"]
    }
    ```
-3. **写入临时 JSON 文件**（Windows 下优先写临时文件再传路径，避开 PowerShell 引号转义和管道编码问题；Linux/macOS 也支持 `--semantic -` 从 stdin 读取）：
-   将上述 JSON 以 UTF-8 写入工作区临时文件 `.tmp_zhuomo_semantic.json`。
-4. **带着语义执行只读检查**：
-   执行 `zhuomo check <工程路径> --semantic .tmp_zhuomo_semantic.json --json [--config ...]`，确认返回中的 `"semantic_source": "host-agent"` 且 `"semantic_degraded": false`。
-5. **立即清理临时文件**：
-   检查完成后立即删除 `.tmp_zhuomo_semantic.json`，不污染用户工程或仓库目录。
+
+   兼容旧映射 `{"C5":"U1"}`。优先给出脚号与理由，排除定时、耦合、使能、复位和晶振负载。C 编号电容与 U/IC 编号芯片须有共用非地供电网。电池端滤波、缺脚名、用途不明要列出不确定性。关键网络排除电源与地。只有核实没有候选时才明确给空数组或空映射。无法完成判断时说明局限并保留静态对照。
+3. 用 `--semantic -` 从标准输入传 UTF-8 JSON，或用系统临时目录新建唯一名称的 UTF-8 文件。不要覆盖现有文件。
+4. 执行 `zhuomo check <工程路径> --semantic <文件路径或-> --json`。可加 `--html check.html`，离线查板用 `--offline-supply` 并说明未核库存。核对 `semantic_source`、`semantic_degraded`、`semantic_context.pair_evidence` 和顶层 `review_items`。解释未采纳的输入、估算和仅静态或仅语义的差异。距离是焊盘中心直线距离，不能代替走线分析。即使 `findings` 为空，也须转述待复核项。
+5. 完成后仅清理本次创建的临时语义文件，保留用户提供的输入和要求生成的报告。
 
 ## 4. 安全红线（禁止越界）
 

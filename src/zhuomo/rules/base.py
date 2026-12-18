@@ -145,6 +145,9 @@ class RuleEngine:
             semantic_degraded_reason = (
                 f"语义字段缺失、类型错误或内容全部无效，已局部回退为静态规则: {', '.join(sem.invalidated_fields)}"
             )
+        elif sem.dropped_count:
+            semantic_degraded = True
+            semantic_degraded_reason = f"已过滤 {sem.dropped_count} 项无效输入，保留其余有效标注"
         else:
             semantic_degraded = False
             semantic_degraded_reason = ""
@@ -157,4 +160,5 @@ class RuleEngine:
             stats=stats,
             semantic_degraded=semantic_degraded,
             semantic_degraded_reason=semantic_degraded_reason,
+            review_items=list(sem.review_items),
         )
