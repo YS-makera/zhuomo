@@ -133,8 +133,11 @@ class BackupAndRollbackTests(unittest.TestCase):
             def _regressing_drc(_proj_dir: Path) -> dict:
                 calls["n"] += 1
                 if calls["n"] == 1:
-                    return {"passed": True, "violationCount": 3}
-                return {"passed": False, "violationCount": 5}
+                    # 必须自洽：passed 与 violationCount 矛盾或缺少 violations 明细会被判为无效 DRC
+                    return {"passed": False, "violationCount": 3,
+                            "violations": [{"ruleName": "r1"}, {"ruleName": "r2"}, {"ruleName": "r3"}]}
+                return {"passed": False, "violationCount": 5,
+                        "violations": [{"ruleName": f"r{i}"} for i in range(1, 6)]}
 
             fixer = FixEngine(self.cfg, supply_client=self.client, drc_runner=_regressing_drc)
             report = fixer.run(proj, apply=True)

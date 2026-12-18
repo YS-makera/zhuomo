@@ -320,6 +320,9 @@ class CheckReport:
             yield f, state
         if baseline:
             for f in baseline.findings:
+                # 非电气告警不在第一轮参与对照，避免同一条告警既报「当前」又报「仅静态」
+                if f.category != "electrical":
+                    continue
                 if prior[key(f)]:
                     yield f, "仅静态"
                     prior[key(f)] -= 1

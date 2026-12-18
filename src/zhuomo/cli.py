@@ -270,7 +270,9 @@ def _cmd_summary(args: argparse.Namespace) -> int:
 
     lines = [
         "# 琢磨 Zhuomo 电路摘要",
-        f"- 层数: {summary['layer_count']} | 网络数: {len(summary['nets'])} | 器件总数: {summary['total_components']} (输出: {len(summary['components'])}, truncated={summary['truncated']})",
+        f"- 层数: {summary['layer_count']} | 网络数: {len(summary['nets'])} | 器件总数: {summary['total_components']}"
+        f" (offset: {summary.get('offset', 0)}, 输出: {len(summary['components'])}, truncated={summary['truncated']},"
+        f" next_offset={summary.get('next_offset')})",
         f"- 网络列表: {', '.join(summary['nets']) if summary['nets'] else '无'}",
         "",
         "提示：请加 `--json` 获取完整结构化摘要，供 `zhuomo check --semantic` 使用。",
@@ -337,8 +339,13 @@ def _cmd_check(args: argparse.Namespace) -> int:
     baseline = None
     if semantic.is_model_driven:
         electrical = {r.rule_id for r in engine.rules if r.category == "electrical"}
-        baseline = engine.run(snapshot, semantic=build_static_semantic_context(snapshot, cfg),
-                              only_rules=electrical if only_rules is None else electrical & only_rules)
+        # 只跑被选中的电气规则；一条电气规则都没选中时不生成 baseline，
+        # 否则报告会显示「电气对照　仅语义 0　仅静态 0」这种没有意义的空对照
+        selected_electrical = electrical if only_rules is None else electrical & only_rules
+        if selected_electrical:
+            baseline = engine.run(snapshot, semantic=build_static_semantic_context(snapshot, cfg),
+                                  only_rules=selected_electrical)
+    if baseline is not None:
         for finding, state in report.compared_findings(baseline):
             if state in ("仅静态", "仅语义"):
                 report.review_items.append(f"{state} · {finding.rule_id} · {finding.message}")

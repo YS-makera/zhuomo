@@ -50,11 +50,13 @@ def render_html(board: BoardSnapshot, report: CheckReport, baseline: CheckReport
     view, svg = _board_svg(board)
     data = dict(name=board.project_path.name, count=len(report.findings), parts=len(board.components),
                 layers=board.layer_count, mode=report.mode, offline=offline, rows=rows,
-                reason=report.semantic_degraded_reason, notes=report.semantic_context.notes,
-                reviews=report.review_items, evidence=report.semantic_context.evidence_lines(),
-                compared=baseline is not None, rules=report.stats["rules_executed"])
+                reason=report.semantic_degraded_reason, notes=report.semantic_context.notes or [],
+                reviews=list(report.review_items or []), evidence=report.semantic_context.evidence_lines(),
+                compared=baseline is not None, rules=report.stats.get("rules_executed", 0))
     payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
-    return _PAGE.replace("@VIEW@", view).replace("@BOARD@", svg).replace("@DATA@", payload)
+    # 先替换占位符、最后才插入板图/数据，避免位号里出现 "@DATA@" 时被二次替换放大文件
+    page = _PAGE.replace("@VIEW@", view).replace("@DATA@", payload)
+    return page.replace("@BOARD@", svg)
 
 
 _PAGE = r"""<!doctype html>
@@ -105,7 +107,7 @@ summary{cursor:pointer;font-weight:bold}#notes{white-space:pre-wrap}#notes,#revi
 const data=@DATA@;
 const el=id=>document.getElementById(id), put=(id,s)=>el(id).textContent=s;
 const box=el('pcb').getAttribute('viewBox').split(' ').map(Number), size=Math.max(box[2],box[3]);
-const labels={warning:'警告',info:'提示',error:'错误'}, diff=r=>r.state.startsWith('仅');
+const labels={warning:'警告',info:'提示',error:'错误'}, labelOf=s=>labels[s]||s, diff=r=>r.state.startsWith('仅');
 const total=state=>data.rows.filter(r=>r.state===state).length;
 put('project',data.name);put('count',data.count+' 条当前告警');
 put('source',({static:'静态规则',ai:'模型接口','host-agent':'宿主 Agent'})[data.mode]+(data.reason&&data.compared?' · 输入有降级':''));
@@ -139,12 +141,12 @@ function select(r,scroll=false){
 }
 function refresh(){
  const f=el('filter').value,q=el('search').value.toLowerCase();
- visible=data.rows.filter(r=>(r.rule+r.message).toLowerCase().includes(q)&&(!f||f===r.state||f===labels[r.severity]||
- (f==='差异'&&diff(r))||(f==='可预览修复'&&r.fixable)));
+ visible=data.rows.filter(r=>(r.rule+r.message).toLowerCase().includes(q)&&(!f||f===r.state||f===labelOf(r.severity)||
+  (f==='差异'&&diff(r))||(f==='可预览修复'&&r.fixable)));
  put('title','检查记录 · '+visible.length);el('list').replaceChildren();
  for(const [i,r] of visible.entries()){
    const b=document.createElement('button'), badge=document.createElement('span');
-   b.className='item '+r.severity;badge.textContent=String(i+1).padStart(2,'0')+'　'+labels[r.severity]+'　'+r.state+(r.fixable?'　可预览修复':'');
+    b.className='item '+r.severity;badge.textContent=String(i+1).padStart(2,'0')+'　'+labelOf(r.severity)+'　'+r.state+(r.fixable?'　可预览修复':'');
    b.append(badge,document.createElement('br'),r.message);
    b.onclick=()=>select(r);el('list').append(b);
  }

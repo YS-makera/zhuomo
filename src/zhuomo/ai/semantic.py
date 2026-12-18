@@ -97,7 +97,7 @@ def build_circuit_summary(snapshot: BoardSnapshot, max_components: int | None = 
         "total_components": len(comps),
         "offset": offset,
         "next_offset": stop if stop < len(comps) else None,
-        "truncated": offset > 0 or stop < len(comps),
+        "truncated": stop < len(comps),
         "components": comps[offset:stop],
     }
 
@@ -127,9 +127,47 @@ def build_static_semantic_context(
     )
 
 
+_SUPPLY_PIN_EXTRA_RE = re.compile(
+    r"^(?:BAT|BATT|PVIN|AVIN|DVIN|V(?:M|P|N|\+|-)|[+-]?\d+V\d*|-?\d+(?:\.\d+)?V|V\d+(?:\.\d+)?)$",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_supply_token(token: str) -> bool:
+    """单段名字是否像供电引脚/电源网（VCC、VDD、VBUS、3V3、V33、VM、V+ …）。"""
+    token = token.strip()
+    if not token:
+        return False
+    return bool(_POWER_NET_RE.match(token) or _SUPPLY_PIN_EXTRA_RE.match(token))
+
+
+def _pin_name_is_informative(name: str) -> bool:
+    """脚名是否提供了语义信息。纯数字脚名（"1"、"5"）等同「没有脚名」。"""
+    cleaned = str(name or "").strip()
+    return bool(cleaned) and any(ch.isalpha() for ch in cleaned)
+
+
 def _supply_name(pin):
-    return re.fullmatch(r"(?:[ADPV]?V(?:CC|DD)|V(?:IN|BUS|BAT|SYS)|BAT|PVIN|AVIN)(?:[0-9]+|_\w+)?",
-                        pin["name"].strip(), re.I)
+    """真实数据里电源脚名常是复合名（VCC/VDD），按分隔符拆开逐段判断。"""
+    name = str(pin.get("name") or "").strip()
+    if not name:
+        return False
+    for token in re.split(r"[/,;|\s]+", name):
+        if _looks_like_supply_token(token):
+            return True
+    return False
+
+
+def _normalize_pin_ref(value: object) -> str:
+    """把脚号归一成可比字符串：4 / 4.0 / "04" → "4"，保留 A4 这类字母脚号。"""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        return str(int(value)) if float(value).is_integer() else str(value)
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return str(int(text)) if text.isdigit() and len(text) > 1 and text.startswith("0") else text
 
 
 def resolve_supply(cap_nets, target_pins, rail="", pin=""):
@@ -142,12 +180,20 @@ def resolve_supply(cap_nets, target_pins, rail="", pin=""):
         if not shared:
             raise ValueError(f"声明的 {rail} 不是共用非地网络")
     if pin:
-        shared = [p for p in shared if pin.upper() in (p["name"].upper(), p["number"].upper())]
+        wanted = _normalize_pin_ref(pin).upper()
+        shared = [
+            p for p in shared
+            if wanted in (_normalize_pin_ref(p.get("number")).upper(),
+                          str(p.get("name") or "").strip().upper())
+        ]
         if not shared:
             raise ValueError(f"引脚 {pin} 不在共用网络上")
 
     named = [p for p in shared if _supply_name(p)]
-    candidates = named or [p for p in shared if not p["name"] and _POWER_NET_RE.match(p["net"])]
+    candidates = named or [
+        p for p in shared
+        if not _pin_name_is_informative(p.get("name", "")) and _POWER_NET_RE.match(p["net"])
+    ]
     if not candidates:
         signals = ", ".join(f'{p["net"]}/{p["name"] or "?"}' for p in shared)
         raise ValueError(f"{signals} 无法确认供电脚，可能是信号或定时网络")
@@ -159,7 +205,7 @@ def resolve_supply(cap_nets, target_pins, rail="", pin=""):
         uncertainty.append("缺少引脚名，仅按同网焊盘估算")
     if not any(_is_gnd_net(n) for n in cap_nets):
         uncertainty.append("未识别电容接地端")
-    if any(p["name"].upper() in ("BAT", "VBAT") for p in candidates):
+    if any(str(p.get("name") or "").strip().upper() in ("BAT", "VBAT") for p in candidates):
         uncertainty.append("电池端可能承担滤波用途")
     if len(candidates) > 1:
         uncertainty.append("多个同网候选脚，取最近距离")
@@ -178,6 +224,13 @@ def _check_pairs(raw, components, known_des_ci):
     entries = _pair_entries(raw)
     counts = Counter(str(row.get("capacitor", "")).strip().upper()
                      for row in entries if isinstance(row, dict))
+    targets_by_cap: dict[str, set[str]] = defaultdict(set)
+    for row in entries:
+        if isinstance(row, dict):
+            targets_by_cap[str(row.get("capacitor", "")).strip().upper()].add(
+                str(row.get("target", "")).strip().upper()
+            )
+    same_entry_seen: set[tuple[str, str, str, str]] = set()
     for item in entries:
         row = item if isinstance(item, dict) else {}
         cap_key = str(row.get("capacitor", "")).strip().upper()
@@ -187,17 +240,25 @@ def _check_pairs(raw, components, known_des_ci):
         try:
             if not cap or not ic or cap not in components or ic not in components:
                 raise ValueError("位号不存在或拓扑不可用")
-            if counts[cap_key] > 1:
-                raise ValueError("同一电容重复标注，请明确唯一目标")
+            dedupe_key = (cap_key, ic_key,
+                          str(row.get("power_net", "")).strip().upper(),
+                          _normalize_pin_ref(row.get("target_pin", "")))
+            if dedupe_key in same_entry_seen:
+                # 完全相同的重复条目直接合并，不当作输入错误
+                continue
+            same_entry_seen.add(dedupe_key)
+            if counts[cap_key] > 1 and len(targets_by_cap.get(cap_key, set())) > 1:
+                raise ValueError("同一电容标注了多个不同目标，请明确唯一目标")
             if not re.match(r"^C\d", cap_key) or not re.match(r"^(U|IC)\d", ic_key):
                 raise ValueError("需核对器件角色，当前仅自动采纳 C 编号电容与 U/IC 编号芯片")
             if any(not isinstance(row.get(k, ""), str) for k in ("power_net", "reason")):
                 raise ValueError("power_net 和 reason 应为文本")
             pin = row.get("target_pin", "")
-            if not isinstance(pin, (str, int)) or isinstance(pin, bool):
+            if not isinstance(pin, (str, int, float)) or isinstance(pin, bool):
                 raise ValueError("target_pin 应为引脚名或编号")
+            # 原样传 pin：resolve_supply 内部做归一（4 / 4.0 / "04" 等价）
             info = resolve_supply(components[cap]["nets"], components[ic].get("pins", []),
-                                  row.get("power_net", "").strip(), str(pin).strip())
+                                  row.get("power_net", "").strip(), pin)
             info.update(target=ic, reason=row.get("reason", "").strip())
             evidence[cap] = info
             pairs[cap] = ic
@@ -296,7 +357,14 @@ def validate_semantic_payload(
                 continue
         else:
             canonical = net_s
-        if _is_gnd_net(canonical) or (canonical not in pin_rails and not _POWER_NET_RE.match(canonical)):
+        # 模型/宿主明确给出的阈值不要因为「名字不在白名单」丢掉：只要不是地网、
+        # 且看起来像电源（已知芯片供电脚名 或 网名形如 VCC/V33/3V3/VM/VOUT）就采纳。
+        looks_like_power = (
+            canonical in pin_rails
+            or _POWER_NET_RE.match(canonical) is not None
+            or _looks_like_supply_token(canonical)
+        )
+        if _is_gnd_net(canonical) or not looks_like_power:
             reviews.append(f"{canonical} 线宽未采纳：未识别为电源网络或芯片供电端，请核对用途")
             pwr_dropped += 1
             continue

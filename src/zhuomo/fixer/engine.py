@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import uuid
 from collections import Counter
 from tempfile import NamedTemporaryFile
@@ -17,6 +18,7 @@ from zhuomo.eda.eprj3_parser import (
     format_log_line,
     load_project_snapshot,
     parse_log_file,
+    resolve_project_files,
     serialize_log_file,
 )
 from zhuomo.fixer.backup import (
@@ -68,7 +70,10 @@ def _replace_bytes(target: Path, data: bytes) -> None:
     with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
         stage = Path(tmp.name)
     try:
-        stage.write_bytes(data)
+        with open(stage, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
         stage.replace(target)
     finally:
         stage.unlink(missing_ok=True)
@@ -79,8 +84,12 @@ def _checked_drc(runner: DrcRunner, project: Path) -> dict[str, Any]:
     if not isinstance(result, dict):
         raise ValueError("DRC 未返回有效结果")
     count = result.get("violationCount")
-    if (type(count) is not int or count < 0 or type(result.get("passed")) is not bool
-            or result.get("error") or (count == 0 and not result["passed"])):
+    passed = result.get("passed")
+    if (type(count) is not int or count < 0 or type(passed) is not bool
+            or result.get("error")
+            # passed 与 violationCount 必须自洽，宁可拒绝也不要基于矛盾结果回滚/放行
+            or passed != (count == 0)
+            or (count > 0 and not isinstance(result.get("violations"), list))):
         raise ValueError(f"DRC 结果无效: {result.get('error') or result}")
     return result
 
@@ -113,6 +122,10 @@ class FixEngine:
         confirmed_lcsc: dict[str, str] | None = None,
         fix_log_path: str | Path | None = None,
     ) -> FixReport:
+        # 先取字节基线，再解析快照：整段检查（含联网查料）期间的任何外部改动都能被发现
+        project_dir, pcb_path, _ = resolve_project_files(project_path)
+        baseline_bytes = pcb_path.read_bytes() if pcb_path is not None else b""
+
         snapshot = load_project_snapshot(project_path)
         engine = RuleEngine(self.config, supply_client=self.supply_client)
         check_report = engine.run(snapshot, semantic=semantic, only_rules=only_rules)
@@ -120,7 +133,13 @@ class FixEngine:
         if snapshot.pcb_file is None:
             return FixReport(project_path=str(snapshot.project_path), applied=False)
 
-        original = snapshot.pcb_file.read_bytes()
+        original = baseline_bytes
+        if snapshot.pcb_file.read_bytes() != original:
+            return FixReport(
+                project_path=str(snapshot.project_path),
+                applied=False,
+                rollback_reason="工程在检查期间被其他程序修改，请重新预览（DRC 或联网查料耗时较长时要留意）",
+            )
         parsed = parse_log_file(snapshot.pcb_file)
         pcb_doc = parsed.get_primary_doc("PCB")
         if pcb_doc is None:
@@ -409,8 +428,18 @@ class FixEngine:
                 count = sum(f.severity == "error" for f in check_report.findings)
                 drc_before = dict(passed=count == 0, violationCount=count, source="internal_baseline")
 
-            pcb_doc.records.extend(new_records)
-            candidate = serialize_log_file(parsed).encode("utf-8")
+            # 只追加，不重写：整份文件重新序列化会把 CRLF 换成 LF、丢掉不含 || 的行，
+            # 让「未涉及区域零差异」变成一句空话。这里保留原始字节，仅在其后追加新记录。
+            eol = b"\r\n" if b"\r\n" in original else b"\n"
+            appendix = b""
+            if original and not original.endswith((b"\n", b"\r")):
+                # 末行若缺记录分隔符，必须先补 `|` 再换行，否则会与下一条记录粘在一起
+                appendix += (b"" if original.endswith(b"|") else b"|") + eol
+            appendix += b"".join(
+                format_log_line(rec.type, rec.id, rec.ticket, rec.body).encode("utf-8") + eol
+                for rec in new_records
+            )
+            candidate = original + appendix
             if backup_pcb.read_bytes() != original or pcb.read_bytes() != original:
                 raise ValueError("工程已被其他程序修改，请重新预览")
             _replace_bytes(pcb, candidate)
@@ -456,9 +485,12 @@ class FixEngine:
             state = "写入前中止"
             if written:
                 if pcb.is_file() and pcb.read_bytes() == candidate:
-                    _replace_bytes(pcb, original)
-                    rolled_back = True
-                    state = "已回滚 PCB"
+                    try:
+                        _replace_bytes(pcb, original)
+                        rolled_back = True
+                        state = "已回滚 PCB"
+                    except Exception as restore_exc:  # 回滚本身失败：必须留下可追踪的日志，不能再抛
+                        state = f"回滚写入失败（{restore_exc}），工程仍是被修改状态，请用备份手工还原"
                 else:
                     state = "检测到并发修改，未覆盖当前文件，请人工对照备份"
             rollback_reason = f"{state}，检查失败: {exc}"
@@ -482,8 +514,8 @@ class FixEngine:
         )
 
         log_target = Path(fix_log_path) if fix_log_path else (snapshot.project_path / "fix_log.json")
-        log_target.write_text(json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
         report.fix_log_path = str(log_target)
+        log_target.write_text(json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
         return report
 
     @staticmethod
@@ -575,10 +607,23 @@ class FixEngine:
         attached_ids: set[str] = set()
         tol = via.diameter_mm / 2.0 + 0.05
         for trk in snapshot.tracks:
-            if math.hypot(trk.start_x_mm - via.x_mm, trk.start_y_mm - via.y_mm) <= tol:
+            # 只有「几何贴近且同网」的走线才算连在过孔上；异网贴近是净空冲突，
+            # 拖动它会把不同网络叠到一起（短路），必须交给下面的净空否决去跳过
+            same_net = bool(via.net_name) and trk.net_name == via.net_name
+            near_start = math.hypot(trk.start_x_mm - via.x_mm, trk.start_y_mm - via.y_mm) <= tol
+            near_end = math.hypot(trk.end_x_mm - via.x_mm, trk.end_y_mm - via.y_mm) <= tol
+            if not same_net:
+                if near_start or near_end:
+                    return {
+                        "skipped": True,
+                        "reason": f"过孔 {via.id} 附近有异网走线 {trk.net_name or trk.id}，"
+                                  f"内移可能造成短路，涉及重布线已自动跳过",
+                    }
+                continue
+            if near_start:
                 attached.append((trk.id, "start"))
                 attached_ids.add(trk.id)
-            elif math.hypot(trk.end_x_mm - via.x_mm, trk.end_y_mm - via.y_mm) <= tol:
+            elif near_end:
                 attached.append((trk.id, "end"))
                 attached_ids.add(trk.id)
 

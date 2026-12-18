@@ -20,7 +20,7 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 71 tests ... OK
+Ran 84 tests ... OK
 Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
@@ -44,6 +44,8 @@ Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall
 解析器补真实覆铜：真实 EDA 的覆铜边框 `path` 是「源数组的数组」（`[[15,15,"L",...]]`），原来只处理扁平数组，导致真板覆铜一律读不到；`_parse_poly_path` 已支持嵌套并加回归测试。实测 555 例程板读回 `pours: 2`（GND 顶层/底层）。
 
 Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `zhuomo skill show`，一条命令把内置 `SKILL.md` 装进宿主 Agent 的 skills 目录（默认 `~/.claude/skills/zhuomo`）；本机已实测装到 `.claude/skills/zhuomo` 与 `.agents/skills/zhuomo` 并被宿主识别。`README.md` 新增「用 Agent 直接使用（推荐方式）」章节，含安装命令、自然语言示例与 Skill 的硬性行为约束。
+
+**2026-12-18 三方只读审计后修复（8 处，全部带回归测试）**：① 语义白名单不再只认 `VCC/VDD` 全匹配，改为按分隔符拆词，补 `BAT/PVIN/VM/V+/V33/3V3/VOUT` 等真实脚名，纯数字脚名（`"5"`）视为「无脚名」走估算回退——修前真实工程 `AI-Macropad-v1` 的 `C1→U1`（脚名 `VCC/VDD`）被判「信号脚」而拒绝，修后正常采纳；② `power_rail_min_width_mm` 不再因网名不在白名单丢弃模型给的阈值（该板 `V33` 修复前丢 10 条宽度告警，修后恢复）；③ 重复标注改为去重（完全相同合并，多目标才拒绝），`target_pin` 兼容 `15.0`/`"015"`；④ 分页 `truncated` 只在还有后续数据时为真，文本模式补 `offset/next_offset`；⑤ 对照不再把同一条制造类告警既算「当前」又算「仅静态」；⑥ HTML 占位符先替换数据再插入板图，位号含 `@DATA@` 时不再把整份 payload 塞进每个标签（实测 2.4× 膨胀→1.0×），`severity` 未知时退回原值、`stats`/`review_items` 缺键不再崩；⑦ `fix --apply` **改为纯追加写**：保留原文件字节、换行符（CRLF 保留）与不含 `||` 的行，末行缺分隔符时先补 `|`；字节基线提前到快照加载前，检查（含联网查料）期间的外部改动会被拒绝而不是静默覆盖；回滚写入失败不再抛栈，改为写进 `fix_log.json` 并提示用备份还原；⑧ 过孔内移只跟随**同网**走线，异网走线贴近一律 `skipped`（修前会把 SIG_X 端点拖到 GND 过孔中心造成短路）；`_checked_drc` 拒绝 `passed=True + violationCount>0` 这类自相矛盾结果。测试 71 → **84**。
 
 对外声明：`README.md` 顶部已加 Pre-alpha 警示（已经能用的 4 项 / 还不能用的 3 项），GitHub 仓库简介前缀加「【开发中 Pre-alpha】」，避免有人按现状安装后误判成成品。
 
