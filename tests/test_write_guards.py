@@ -18,8 +18,9 @@ class WriteGuards(unittest.TestCase):
         self.cfg = load_rules_config()
         self.client = default_test_supply_client()
 
-    def test_equal_count_changes_restore_original_bytes(self):
-        for field in ("net", "description", "obj1Type", "explanation", "globalIndex", "clearance"):
+    def test_object_identity_changes_restore_original_bytes(self):
+        """同数但换成另一条违规（对象/规则/层变了）必须回滚。"""
+        for field in ("ruleName", "errorType", "obj1", "obj2", "obj1Type"):
             with self.subTest(field=field):
                 root = create_synthetic_eprj3(self.root, GoldenSpec(field, defects=[{"type": "dangling_net"}]))
                 pcb = root / "pcb/PCB1.epcb2"
@@ -30,6 +31,22 @@ class WriteGuards(unittest.TestCase):
                 report = FixEngine(self.cfg, self.client, lambda _: next(results)).run(root, apply=True)
                 self.assertTrue(report.rolled_back, report.rollback_reason)
                 self.assertEqual(pcb.read_bytes(), old)
+
+    def test_volatile_detail_changes_do_not_trigger_rollback(self):
+        """位置/序号/描述/间隙属于同一条违规的呈现细节，修好一条过孔内移时它们会自然漂移。"""
+        for field, values in (("position", ({"x": 1.0, "y": 0.2}, {"x": 1.0, "y": 0.6})),
+                              ("globalIndex", ("err0", "err1")),
+                              ("net", ("GND", "VCC")),
+                              ("description", ("a", "b")),
+                              ("explanation", ("a", "b")),
+                              ("clearance", (0.1, 0.2))):
+            with self.subTest(field=field):
+                root = create_synthetic_eprj3(self.root, GoldenSpec(f"volatile_{field}", defects=[{"type": "dangling_net"}]))
+                results = iter(dict(passed=False, violationCount=1, violations=[
+                    {"ruleName": "clearance", "obj1": "A", field: value}
+                ]) for value in values)
+                report = FixEngine(self.cfg, self.client, lambda _: next(results)).run(root, apply=True)
+                self.assertFalse(report.rolled_back, report.rollback_reason)
 
     def test_missing_invalid_or_partial_drc_items_stop_before_write(self):
         for items in ([], [None], [{}], ["x"], [{"ruleName": "a"}, {"ruleName": "b"}]):

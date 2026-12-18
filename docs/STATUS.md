@@ -20,7 +20,7 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 100 tests ... OK
+Ran 101 tests ... OK
 Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
@@ -52,6 +52,8 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 **2026-12-18 三方只读审计后修复（8 处，全部带回归测试）**：① 语义白名单不再只认 `VCC/VDD` 全匹配，改为按分隔符拆词，补 `BAT/PVIN/VM/V+/V33/3V3/VOUT` 等真实脚名，纯数字脚名（`"5"`）视为「无脚名」走估算回退——修前真实工程 `AI-Macropad-v1` 的 `C1→U1`（脚名 `VCC/VDD`）被判「信号脚」而拒绝，修后正常采纳；② `power_rail_min_width_mm` 不再因网名不在白名单丢弃模型给的阈值（该板 `V33` 修复前丢 10 条宽度告警，修后恢复）；③ 重复标注改为去重（完全相同合并，多目标才拒绝），`target_pin` 兼容 `15.0`/`"015"`；④ 分页 `truncated` 只在还有后续数据时为真，文本模式补 `offset/next_offset`；⑤ 对照不再把同一条制造类告警既算「当前」又算「仅静态」；⑥ HTML 占位符先替换数据再插入板图，位号含 `@DATA@` 时不再把整份 payload 塞进每个标签（实测 2.4× 膨胀→1.0×），`severity` 未知时退回原值、`stats`/`review_items` 缺键不再崩；⑦ `fix --apply` **改为纯追加写**：保留原文件字节、换行符（CRLF 保留）与不含 `||` 的行，末行缺分隔符时先补 `|`；字节基线提前到快照加载前，检查（含联网查料）期间的外部改动会被拒绝而不是静默覆盖；回滚写入失败不再抛栈，改为写进 `fix_log.json` 并提示用备份还原；⑧ 过孔内移只跟随**同网**走线，异网走线贴近一律 `skipped`（修前会把 SIG_X 端点拖到 GND 过孔中心造成短路）；`_checked_drc` 拒绝 `passed=True + violationCount>0` 这类自相矛盾结果。测试 71 → **84**。
 
 对外声明：`README.md` 顶部已加 Pre-alpha 警示（已经能用的 4 项 / 还不能用的 3 项），GitHub 仓库简介前缀加「【开发中 Pre-alpha】」，避免有人按现状安装后误判成成品。
+
+**2026-12-18 复审 GPT 修复（2 提交）后追加 1 处修正**：`_violations()` 原先用完整明细（含 `position`、`globalIndex`、`clearance`、`description`）当违规身份，导致「过孔内移修好一条违规、它自己的其它违规位置随之漂移」被判成 *DRC 恶化 (1 → 1)，新增或变化 1 条明细* 并整库回滚——修好了却回滚。现改为**按对象身份比对**（`ruleName/errorType/layerIds/obj1/obj1Type/obj2/obj2Type`），位置、序号、描述、间隙视为同一违规的呈现细节；换对象/换规则/换层、数量增加照样回滚。测试 100 → **101**。
 
 **阶段 2 真机联调（2026-12-15）**：用 EDA 4.1.78 真实创建并带内容（真实库器件 `RES-TH_BD3.0-L9.0-P13.0-D0.6`、4 条走线、过孔、焊盘、丝印文本）的 `.eprj3` 探针工程跑通全链路。修掉真实 `.epcb2` 的 5 类字段差异：`PAD` 用 `centerX/centerY + defaultPad{width,height,padType} + num`、`VIA` 用 `centerX/centerY + viaDiameter`、文本记录类型是 `STRING` 不是 `TEXT`、`LAYER_PHYS` 层号在记录 id 数组里、多 PCB 工程要跳过空模板 `PCB1`。`check` 在该真实板上识别 5 条告警（1 缺编号 + 4 悬空走线）；`fix --apply` 删掉 4 条悬空走线，`fix_log.json` 记录 DRC 前后均 `passed=true, violationCount=0`、未涉及区域零差异通过。
 

@@ -95,15 +95,22 @@ def _checked_drc(runner: DrcRunner, project: Path) -> dict[str, Any]:
     return result
 
 
+# 违规身份只由「哪条规则、哪两个对象、哪些层」决定。位置、全局序号、描述、间隙数值
+# 都是同一违规的呈现细节：修好一条过孔内移会让它自己的其它违规位置一起漂移，
+# 若把 position 计入身份，会把「修好了」判成「出现了新违规」而整库回滚。
+_VIOLATION_IDENTITY_FIELDS = ("ruleName", "errorType", "layerIds", "obj1", "obj1Type", "obj2", "obj2Type")
+
+
 def _violations(result: dict[str, Any]) -> Counter[str]:
-    """Compare complete details, including vendor extensions and duplicate instances."""
+    """按对象身份统计违规（保留重复计数），忽略位置/序号等易漂移字段。"""
     identities = Counter()
     for item in result.get("violations", []):
-        detail = dict(item)
-        # Layer order and JSON object key order are not part of the violation identity.
+        if not isinstance(item, dict):
+            continue
+        detail = {key: item.get(key) for key in _VIOLATION_IDENTITY_FIELDS}
         if isinstance(detail.get("layerIds"), list):
             detail["layerIds"] = sorted(detail["layerIds"], key=str)
-        identities[json.dumps(detail, sort_keys=True, allow_nan=False)] += 1
+        identities[json.dumps(detail, sort_keys=True, default=str)] += 1
     return identities
 
 
