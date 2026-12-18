@@ -6,7 +6,7 @@
 >
 > **已经能用**：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、Agent Skill（支持 `summary` + `--semantic` 零配置宿主 Agent 语义接入）、立创/嘉立创 SMT 实时查料（含 LCSC 详情兜底与自动熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
 > **待补实测证据**：6 家外部 API 厂商密钥实测与立创开源广场 3 块公开工程对比。
-> **原生 DRC** 需要嘉立创 EDA 专业版 4.1.93+ 的 `checkDetailed`。已在 4.1.128 的 555 临时副本上复核丝印修复。
+> **原生 DRC** 需要嘉立创 EDA 专业版 4.1.93+ 的 `checkDetailed`。已在 4.1.128 的 555 临时副本上复核丝印、板框和回滚。
 > 详细边界见下方「当前状态：Pre-alpha」；想先确认能跑通，按「3 分钟验证」三步走。
 
 面向 **嘉立创 EDA 专业版（`lceda-pro CLI` + `.eprj3` 工程格式）** 的投板前检查与安全局部自动修复命令行工具及 Agent Skill。
@@ -47,6 +47,7 @@ AI 提供关键网络、去耦配对与线宽建议，Python 做几何比较、�
 | 固定语义回放 | 3 条提示。C1 → U2.4 VCC 10.54 mm，C2 → U2.5 BAT 26.45 mm，C5 → U1.8 VDD 12.32 mm | C1 仅语义命中。C2 可能为电池端滤波。C5 已排除同网 RESET。未进行独立模型盲测 |
 | 混合错误标注 | 拒绝 C3 → U1 和 C1 → R4，保留 C5 → U1 | C3 接 TRIG、THRES，R4 不符合目标芯片角色。C2 作为仅静态提示保留在复核区 |
 | 临时副本单点注入 | C1 丝印坐标从 (15,22) 移到 (15,23) mm，冲突 1 → 0 | 4.1.128 原生 DRC 前后 0 违规，非目标有效记录一致，原板哈希未变 |
+| 板框缺口与回滚 | 555 副本缩短末边 20 mil，补齐 0.508 mm。编辑器按新增图元 ID 读回第 11 层的两个端点 | 修复前后原生 DRC 均为 0。另一次实验在原生复检通过后人为抛出异常，回滚后与注入缺口时逐字节相同 |
 
 样例原板在严格格式校验下已有 5 项缺字段；`format validate --lenient true` 前后均为 0 错误、5 警告、1 提示。文字几何按包围盒估算，未验证实际制板效果。
 
@@ -75,7 +76,9 @@ AI 提供关键网络、去耦配对与线宽建议，Python 做几何比较、�
 2. **写前带时间戳备份**：自动复制完整 `.eprj3` 目录至 `.zhuomo_backups/`；
 3. **局部退让原则**：若挪动过孔或对象需要绕障重布线，自动跳过该项并给出人工定位指引，绝不强行绕线；
 4. **写后复检** 对照所选 PCB 的非目标有效记录，重读目标坐标或料号，复跑选中规则。
-5. **回滚** 原生 DRC 未完成、出现新违规或重读不符时恢复本次修改的 PCB。若检测到外部并发改写则保留现场并要求人工核对。
+5. **回滚** 原生 DRC 未完成、违规明细新增或变化、重读不符时恢复本次修改的 PCB。明细按完整字段和重复次数比较，同一违规的层号顺序不影响结果。若检测到外部并发改写则保留现场并要求人工核对。
+
+非目标记录按文档段、图元类型、ID 联合校验。目标 PCB 文档段不在文件末尾时拒绝追加。板框优先读工程声明的 `OUTLINE` 层，无图层表的旧工程沿用层号 11。图层冲突、锁定或复杂板框会跳过补线。直线缺口用 `POLY` 连接，实测编辑器未显示旧版写入的独立 `LINE`，仅凭 DRC 通过无法证明板框闭合。
 
 ## 环境要求与安装（Windows）
 
@@ -242,9 +245,9 @@ py -3.12 run_tests.py
 | --- | --- | --- |
 | 12 条投板前检查规则（制造 4 + 供应链 4 + 电气 4） | 已完成初版（合成集 100% 检出）；真实 EDA 4.1.78 工程的 `.epcb2` 字段差异已修（`centerX/centerY`、`defaultPad`、`num`、`viaDiameter`、`STRING`、`LAYER_PHYS` 数组 id、多 PCB 选择），待更大真实板验证 | `py -3.12 run_tests.py`（[rules/](src/zhuomo/rules)） |
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
-| 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板覆盖五类。555 临时副本给 C1 注入丝印冲突，修复后 1 → 0，原生 DRC 前后均为 0。其余四类仍需在当前版本逐项实测 | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
+| 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板覆盖五类。555 临时副本给 C1 注入丝印冲突，修复后 1 → 0，原生 DRC 前后均为 0。板框缺口已实测。过孔、料号和孤立走线待实板验证 | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（84 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（92 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 待下载公开工程实测 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 待配置 API Key 后实测 | `zhuomo providers --verify <proj>` |
 

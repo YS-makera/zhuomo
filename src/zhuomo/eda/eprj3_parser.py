@@ -228,6 +228,22 @@ def _device_pin_names(parsed: ParsedBoardFile) -> dict[str, dict[str, str]]:
     return {device: symbols.get(symbol, {}) for device, symbol in devices.items()}
 
 
+def _outline_layer(active: dict[tuple[str, str], LogRecord]) -> tuple[set[int], str]:
+    """Read LAYER metadata. Legacy files without a layer table use ELayerCode.Outline."""
+    layers = [r.body for (kind, _), r in active.items() if kind == "LAYER" and isinstance(r.body, dict)]
+    if not layers:
+        return {11}, ""
+    outlines = [b for b in layers if b.get("layerType") == "OUTLINE"]
+    ids = {b["layerId"] for b in outlines if type(b.get("layerId")) is int and b["layerId"] > 0}
+    if len(outlines) != 1 or len(ids) != 1:
+        return ids or {11}, "板框图层声明不完整或不唯一，需人工确认"
+    if any(b.get("layerId") in ids and b.get("layerType") != "OUTLINE" for b in layers):
+        return ids, "板框图层编号与其他图层冲突"
+    if outlines[0].get("locked") or outlines[0].get("use") is False:
+        return ids, "板框图层已锁定或停用"
+    return ids, ""
+
+
 def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
     """Load a full millimeter-normalized BoardSnapshot from an `.eprj3` project."""
     project_dir, pcb_file, sch_files = resolve_project_files(project_path)
@@ -263,6 +279,24 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
         return snapshot
 
     active = pcb_doc.active_records()
+
+    outline_ids, snapshot.outline_write_block = _outline_layer(active)
+    if len(outline_ids) == 1:
+        snapshot.outline_layer_id = next(iter(outline_ids))
+    for (kind, _), rec in active.items():
+        body = rec.body
+        if not isinstance(body, dict) or kind not in ("LINE", "POLY", "ARC", "POUR"):
+            continue
+        if body.get("layerId") not in outline_ids:
+            if kind == "POLY" and body.get("polyType") == "BOARD_OUTLINE":
+                snapshot.outline_write_block = "板框图元与图层声明不一致"
+            continue
+        if body.get("locked"):
+            snapshot.outline_write_block = "板框图元已锁定"
+        if kind in ("ARC", "POUR") or (kind == "POLY" and any(
+            not isinstance(v, (int, float)) and v != "L" for v in (body.get("path") or [])
+        )):
+            snapshot.outline_write_block = "复杂板框路径需要编辑器复核"
 
     copper_layers: set[int] = set()
     nets: set[str] = set()
@@ -513,7 +547,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             if net:
                 nets.add(net)
             layer_id = int(b.get("layerId", 1))
-            if layer_id == 11:
+            if layer_id in outline_ids:
                 pts = [
                     (mil_to_mm(float(b.get("startX", 0.0))), mil_to_mm(float(b.get("startY", 0.0)))),
                     (mil_to_mm(float(b.get("endX", 0.0))), mil_to_mm(float(b.get("endY", 0.0)))),
@@ -542,7 +576,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
         elif rtype in ("POLY", "POUR"):
             layer_id = int(b.get("layerId", 1))
             pts = _parse_poly_path(b.get("path"))
-            if layer_id == 11 and pts:
+            if layer_id in outline_ids and pts:
                 closed = len(pts) >= 3 and _points_close(pts[0], pts[-1])
                 snapshot.outlines.append(
                     OutlineSegment(

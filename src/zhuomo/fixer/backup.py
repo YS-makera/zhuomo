@@ -56,9 +56,9 @@ def restore_from_backup(backup_dir: Path, project_dir: Path) -> None:
 def verify_untouched_records(
     before_file: Path,
     after_file: Path,
-    allowed_ids: set[str],
+    allowed_records: set[tuple[int, str, str]],
 ) -> tuple[bool, list[str]]:
-    """Verify every active record whose id is NOT in `allowed_ids` is 100% identical."""
+    """Only exempt a (document index, type, id) in its original document."""
     before_parsed = parse_log_file(before_file)
     after_parsed = parse_log_file(after_file)
     diffs: list[str] = []
@@ -78,7 +78,7 @@ def verify_untouched_records(
 
         all_keys = set(b_active.keys()) | set(a_active.keys())
         for rtype, rid in sorted(all_keys):
-            if rid in allowed_ids:
+            if (idx, rtype, rid) in allowed_records:
                 continue
             brec = b_active.get((rtype, rid))
             arec = a_active.get((rtype, rid))

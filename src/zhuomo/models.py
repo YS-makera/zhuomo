@@ -204,6 +204,8 @@ class BoardSnapshot:
     outlines: list[OutlineSegment] = field(default_factory=list)
     pours: list[CopperPourInfo] = field(default_factory=list)
     nets: list[str] = field(default_factory=list)
+    outline_layer_id: int | None = None
+    outline_write_block: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -211,6 +213,8 @@ class BoardSnapshot:
             "pcb_file": str(self.pcb_file) if self.pcb_file else None,
             "sch_files": [str(p) for p in self.sch_files],
             "layer_count": self.layer_count,
+            "outline_layer_id": self.outline_layer_id,
+            "outline_write_block": self.outline_write_block,
             "counts": {
                 "components": len(self.components),
                 "pads": len(self.pads),

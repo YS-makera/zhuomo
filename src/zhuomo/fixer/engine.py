@@ -19,7 +19,6 @@ from zhuomo.eda.eprj3_parser import (
     load_project_snapshot,
     parse_log_file,
     resolve_project_files,
-    serialize_log_file,
 )
 from zhuomo.fixer.backup import (
     create_timestamped_backup,
@@ -85,19 +84,27 @@ def _checked_drc(runner: DrcRunner, project: Path) -> dict[str, Any]:
         raise ValueError("DRC 未返回有效结果")
     count = result.get("violationCount")
     passed = result.get("passed")
+    items = result.get("violations", [])
     if (type(count) is not int or count < 0 or type(passed) is not bool
             or result.get("error")
             # passed 与 violationCount 必须自洽，宁可拒绝也不要基于矛盾结果回滚/放行
             or passed != (count == 0)
-            or (count > 0 and not isinstance(result.get("violations"), list))):
+            or not isinstance(items, list) or len(items) != count
+            or any(not isinstance(item, dict) or not item for item in items)):
         raise ValueError(f"DRC 结果无效: {result.get('error') or result}")
     return result
 
 
-def _violations(result):
-    fields = ("ruleName", "errorType", "layerIds", "position", "obj1", "obj2")
-    return Counter(json.dumps([item.get(key) for key in fields], sort_keys=True)
-                   for item in result.get("violations", []))
+def _violations(result: dict[str, Any]) -> Counter[str]:
+    """Compare complete details, including vendor extensions and duplicate instances."""
+    identities = Counter()
+    for item in result.get("violations", []):
+        detail = dict(item)
+        # Layer order and JSON object key order are not part of the violation identity.
+        if isinstance(detail.get("layerIds"), list):
+            detail["layerIds"] = sorted(detail["layerIds"], key=str)
+        identities[json.dumps(detail, sort_keys=True, allow_nan=False)] += 1
+    return identities
 
 
 class FixEngine:
@@ -145,11 +152,14 @@ class FixEngine:
         if pcb_doc is None:
             return FixReport(project_path=str(snapshot.project_path), applied=False)
 
+        if parsed.documents[-1] is not pcb_doc:
+            return FixReport(project_path=str(snapshot.project_path), applied=False,
+                             rollback_reason="目标 PCB 文档不在文件末尾，无法安全追加记录，已中止")
         active = pcb_doc.active_records()
         next_ticket = parsed.max_ticket() + 1
 
         operations: list[FixOperation] = []
-        allowed_ids: set[str] = set()
+        allowed_records: set[tuple[int, str, str]] = set()
         new_records: list[LogRecord] = []
         doc_index = parsed.documents.index(pcb_doc)
 
@@ -167,7 +177,7 @@ class FixEngine:
                     deleted=(body == "" or body is None),
                 )
             )
-            allowed_ids.add(rec_id)
+            allowed_records.add((doc_index, rec_type, rec_id))
             next_ticket += 1
 
         rules_cfg = self.config.get("rules", {})
@@ -289,7 +299,8 @@ class FixEngine:
                 open_pts = finding.metadata.get("open_endpoints_mm") or []
                 gap_mm = float(finding.metadata.get("gap_mm") or 0.0)
                 max_gap = float(rules_cfg.get("MFG_BOARD_OUTLINE_OPEN", {}).get("max_gap_mm", 1.0))
-                if len(open_pts) != 2 or gap_mm > max_gap:
+                layer = snapshot.outline_layer_id
+                if snapshot.outline_write_block or layer is None or len(open_pts) != 2 or gap_mm > max_gap:
                     operations.append(
                         FixOperation(
                             rule_id=finding.rule_id,
@@ -297,26 +308,27 @@ class FixEngine:
                             action="close_board_outline",
                             before={"open_endpoints_mm": open_pts, "gap_mm": gap_mm},
                             after={},
-                            reason="板框缺口超过自动闭合阈值或存在多处断点，请回到编辑器手动修补",
+                            reason=snapshot.outline_write_block or "无法确定板框层或缺口超出自动闭合范围，请手动修补",
                             status="skipped",
                         )
                     )
                     continue
                 p1, p2 = open_pts[0], open_pts[1]
-                new_line_id = _new_hex16()
+                new_poly_id = _new_hex16()
                 _append_record(
-                    "LINE",
-                    new_line_id,
+                    "POLY",
+                    new_poly_id,
                     {
                         "partitionId": "",
                         "groupId": 0,
                         "netName": "",
-                        "layerId": 11,
-                        "startX": round(mm_to_mil(p1[0]), 4),
-                        "startY": round(mm_to_mil(p1[1]), 4),
-                        "endX": round(mm_to_mil(p2[0]), 4),
-                        "endY": round(mm_to_mil(p2[1]), 4),
-                        "width": 10,
+                        "layerId": layer,
+                        # The editor drops standalone copper LINE records on the outline layer.
+                        "path": [round(mm_to_mil(p1[0]), 4), round(mm_to_mil(p1[1]), 4), "L",
+                                 round(mm_to_mil(p2[0]), 4), round(mm_to_mil(p2[1]), 4)],
+                        "polyType": "NORMAL",
+                        "width": round(mm_to_mil(snapshot.outlines[0].width_mm), 4),
+                        "specialColor": None,
                         "locked": False,
                         "zIndex": -1,
                     },
@@ -324,11 +336,11 @@ class FixEngine:
                 operations.append(
                     FixOperation(
                         rule_id=finding.rule_id,
-                        element_id=new_line_id,
+                        element_id=new_poly_id,
                         action="close_board_outline",
                         before={"open_endpoints_mm": open_pts, "gap_mm": gap_mm},
-                        after={"closed_segment": [p1, p2]},
-                        reason="补全板框层（layerId=11）闭合线段",
+                        after={"closed_segment": [p1, p2], "layer_id": layer},
+                        reason=f"补全板框层（layerId={layer}）闭合线段",
                         status="planned",
                     )
                 )
@@ -444,7 +456,7 @@ class FixEngine:
                 raise ValueError("工程已被其他程序修改，请重新预览")
             _replace_bytes(pcb, candidate)
             written = True
-            untouched_ok, diffs = verify_untouched_records(backup_pcb, pcb, allowed_ids)
+            untouched_ok, diffs = verify_untouched_records(backup_pcb, pcb, allowed_records)
             if not untouched_ok:
                 raise ValueError(f"未涉及区域一致性校验失败: {'; '.join(diffs[:5])}")
 
@@ -460,6 +472,11 @@ class FixEngine:
                     item = next((el for el in elements if el.id == op.element_id), None)
                     if item is None or any(abs(getattr(item, k) - op.after[k]) > .0001 for k in ("x_mm", "y_mm")):
                         raise ValueError(f"{op.element_id} 重读坐标与预览不符")
+                if op.action == "close_board_outline" and (
+                    after_snap.outline_layer_id != op.after["layer_id"]
+                    or not any(seg.id == op.element_id for seg in after_snap.outlines)
+                ):
+                    raise ValueError("重读板框层或新增闭合线段与预览不符")
                 if op.action == "delete_dangling_track" and any(t.id == op.element_id for t in after_snap.tracks):
                     raise ValueError(f"{op.element_id} 走线删除未生效")
                 if op.action == "fill_lcsc_part" and not any(
@@ -475,10 +492,11 @@ class FixEngine:
             else:
                 count = sum(f.severity == "error" for f in after.findings)
                 drc_after = dict(passed=count == 0, violationCount=count, source="internal_recheck")
-            if (_violations(drc_after) - _violations(drc_before)
+            added = _violations(drc_after) - _violations(drc_before)
+            if (added
                     or drc_after["violationCount"] > drc_before["violationCount"]
                     or (drc_before["passed"] and not drc_after["passed"])):
-                raise ValueError(f"DRC 恶化 ({drc_before['violationCount']} → {drc_after['violationCount']})")
+                raise ValueError(f"DRC 恶化 ({drc_before['violationCount']} → {drc_after['violationCount']})，新增或变化 {sum(added.values())} 条明细")
             if pcb.read_bytes() != candidate:
                 raise ValueError("复检期间 PCB 被其他程序修改")
         except Exception as exc:
