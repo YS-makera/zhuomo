@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 
 from zhuomo.eda.eprj3_parser import (
+    POUR_FILL_UNIT_MM,
+    _parse_poly_paths,
     format_log_line,
     load_project_snapshot,
     parse_log_file,
@@ -145,6 +147,95 @@ class Eprj3ParserTests(unittest.TestCase):
             self.assertEqual(pour.layer_id, 1)
             self.assertGreaterEqual(len(pour.points_mm), 4)
             self.assertAlmostEqual(pour.points_mm[0][0], mil_to_mm(15), places=6)
+
+    def test_rect_shorthand_expands_to_closed_y_up_rect(self) -> None:
+        """R 简写：x,y 是左上角（y 轴向上），矩形向下延伸 h；闭合且尺寸正确。"""
+        paths = _parse_poly_paths(["R", 100, 200, 300, 100, 0, 0])
+        self.assertEqual(len(paths), 1)
+        pts = paths[0]
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        self.assertAlmostEqual(min(xs), mil_to_mm(100), places=6)
+        self.assertAlmostEqual(max(xs), mil_to_mm(400), places=6)
+        self.assertAlmostEqual(max(ys), mil_to_mm(200), places=6)
+        self.assertAlmostEqual(min(ys), mil_to_mm(100), places=6)
+        self.assertAlmostEqual(pts[0][0], pts[-1][0], places=9)
+        self.assertAlmostEqual(pts[0][1], pts[-1][1], places=9)
+
+    def test_rounded_rect_removes_sharp_corners(self) -> None:
+        paths = _parse_poly_paths(["R", 0, 0, 100, 100, 0, 20])
+        pts = paths[0]
+        self.assertGreater(len(pts), 8)
+        self.assertNotIn((0.0, 0.0), [(round(x, 6), round(y, 6)) for x, y in pts])
+        # 右上角圆弧上的点应落在圆心 (80, -80) mil、半径 20 mil 的圆上
+        cx, cy, r = mil_to_mm(100 - 20), mil_to_mm(-80), mil_to_mm(20)
+        on_arc = [p for p in pts if p[0] > cx and p[1] < mil_to_mm(0) and abs(((p[0]-cx)**2 + (p[1]-cy)**2) ** 0.5 - r) < 1e-3]
+        self.assertTrue(on_arc)
+
+    def test_arc_command_sweeps_counter_clockwise(self) -> None:
+        """ARC 为正角度时逆时针扫过：从 (100,0) 到 (0,100) 经过 (70.7,70.7)。"""
+        pts = _parse_poly_paths([100, 0, "ARC", 90, 0, 100])[0]
+        self.assertAlmostEqual(pts[-1][0], mil_to_mm(0), places=6)
+        self.assertAlmostEqual(pts[-1][1], mil_to_mm(100), places=6)
+        mid = mil_to_mm(70.7107)
+        near = min(pts, key=lambda p: (p[0] - mid) ** 2 + (p[1] - mid) ** 2)
+        self.assertLess(((near[0] - mid) ** 2 + (near[1] - mid) ** 2) ** 0.5, mil_to_mm(0.5))
+
+    def test_multi_subpath_boundaries_are_preserved(self) -> None:
+        paths = _parse_poly_paths([
+            [0, 0, "L", 10, 0, 10, 10, 0, 10, 0, 0],
+            [20, 0, "L", 30, 0, 30, 10, 20, 10, 20, 0],
+        ])
+        self.assertEqual(len(paths), 2)
+        self.assertAlmostEqual(paths[1][0][0], mil_to_mm(20), places=6)
+
+    def test_poured_fill_is_attached_and_converted_from_10_mil(self) -> None:
+        """POURED.pourFill 通过 ["POURED", pour_id] 关联 POUR，坐标单位为 10 mil。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "fill.eprj3"
+            pcb_dir = Path(tmp) / "pcb"
+            pcb_dir.mkdir(parents=True)
+            records = [
+                format_log_line("DOCHEAD", "", 1, {"docType": "PCB", "uuid": "pcb1"}),
+                format_log_line("POUR", "e1", 2, {
+                    "netName": "GND", "layerId": 1,
+                    "path": [["R", 0, 1000, 1000, 1000, 0, 0]],
+                }),
+                format_log_line("POURED", json.dumps(["POURED", "e1"]), 3, {
+                    "pourFill": [{"id": "f1", "fill": True, "path": [[[10, 10, "L", 10, 90, 90, 90, 90, 10, 10, 10]]]}],
+                }),
+            ]
+            (pcb_dir / "PCB1.epcb2").write_bytes(("\n".join(records) + "\n").encode("utf-8"))
+            proj.write_text(json.dumps({"name": "fill", "format": "folder"}), encoding="utf-8")
+
+            snap = load_project_snapshot(proj)
+            self.assertEqual(len(snap.pours), 1)
+            pour = snap.pours[0]
+            self.assertEqual(len(pour.fill_polygons_mm), 1)
+            self.assertAlmostEqual(pour.fill_polygons_mm[0][0][0], 10 * POUR_FILL_UNIT_MM, places=9)
+
+    def test_board_outline_rect_shorthand_is_closed(self) -> None:
+        """真实板框 R 简写必须解析为闭合矩形（此前被读成 3 点三角形）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "outline.eprj3"
+            pcb_dir = Path(tmp) / "pcb"
+            pcb_dir.mkdir(parents=True)
+            records = [
+                format_log_line("DOCHEAD", "", 1, {"docType": "PCB", "uuid": "pcb1"}),
+                format_log_line("LAYER", "[1]", 2, {"layerType": "TOP"}),
+                format_log_line("POLY", "e1", 3, {
+                    "polyType": "BOARD_OUTLINE", "layerId": 11,
+                    "path": ["R", 0, 0, 3937.0079, 2559.0551, 0, 118.1102],
+                }),
+            ]
+            (pcb_dir / "PCB1.epcb2").write_bytes(("\n".join(records) + "\n").encode("utf-8"))
+            proj.write_text(json.dumps({"name": "outline", "format": "folder"}), encoding="utf-8")
+
+            snap = load_project_snapshot(proj)
+            self.assertEqual(len(snap.outlines), 1)
+            seg = snap.outlines[0]
+            self.assertTrue(seg.closed)
+            self.assertGreater(len(seg.points_mm), 8)
 
 
 if __name__ == "__main__":

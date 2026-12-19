@@ -134,9 +134,10 @@ _SUPPLY_PIN_EXTRA_RE = re.compile(
 
 
 # Numbered supplies and domain suffixes. Avoid treating controls such as VDD_EN as rails.
+# 真实电源网名常见带域前后缀：AVDDH / DVDDL / SVDDH / PLLVDDL / DVDDIO_2 / VDDL。
 _SUPPLY_DOMAIN_RE = re.compile(
-    r"(?:[ADPV]?V(?:CC|DD)|[PAD]?VIN|VBUS|VBAT|VSYS|BAT)"
-    r"(?:_?\d+|_?[AD]|_?(?:IO|CORE|ANA|DIG)\d*)",
+    r"(?:[A-Z]{0,3}V(?:CC|DD)|[A-Z]{0,2}VIN|VBUS|VBAT|VSYS|BAT)"
+    r"(?:_?(?:\d+|[ADHL]|(?:IO|CORE|ANA|DIG)(?:_?\d+)?))?",
     re.IGNORECASE,
 )
 

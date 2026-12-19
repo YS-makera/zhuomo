@@ -37,25 +37,179 @@ def _rotate_xy(dx: float, dy: float, angle_deg: float) -> tuple[float, float]:
     return dx * c - dy * s, dx * s + dy * c
 
 
-def _parse_poly_path(path_data: Any) -> list[tuple[float, float]]:
-    """Extract (x_mil, y_mil) vertices from an EasyEDA Pro POLY path array."""
-    if not isinstance(path_data, list):
+_ARC_STEP_DEG = 5.0
+# POURED.pourFill 的坐标单位与 POUR 边框不同：实测 555 板与三块公开板均为 10 mil（0.254mm）。
+POUR_FILL_UNIT_MM = 0.254
+
+
+def _sample_arc(start: tuple[float, float], end: tuple[float, float], angle_deg: float) -> list[tuple[float, float]]:
+    """Return sampled points of an arc from *start* to *end*.
+
+    EasyEDA's polygon source arrays use the same y-up plane as PCB primitives; positive
+    arcAngle sweeps counter-clockwise. The returned list excludes *start*, ends with *end*.
+    """
+    sx, sy = start
+    ex, ey = end
+    chord = math.hypot(ex - sx, ey - sy)
+    if abs(angle_deg) < 1e-9 or chord < 1e-9:
+        return [(ex, ey)]
+    theta = math.radians(angle_deg)
+    sin_half = math.sin(abs(theta) / 2.0)
+    if sin_half < 1e-9:
+        return [(ex, ey)]
+    radius = chord / (2.0 * sin_half)
+    mx, my = (sx + ex) / 2.0, (sy + ey) / 2.0
+    ux, uy = (ex - sx) / chord, (ey - sy) / chord
+    nx, ny = -uy, ux  # chord 左法线（y 轴向上）
+    h = radius * math.cos(theta / 2.0) * (1.0 if theta > 0 else -1.0)
+    cx, cy = mx + nx * h, my + ny * h
+    a0 = math.atan2(sy - cy, sx - cx)
+    steps = max(2, int(math.ceil(abs(angle_deg) / _ARC_STEP_DEG)))
+    pts = []
+    for i in range(1, steps + 1):
+        a = a0 + theta * i / steps
+        pts.append((cx + radius * math.cos(a), cy + radius * math.sin(a)))
+    pts[-1] = (ex, ey)
+    return pts
+
+
+def _sample_cubic(p0, p1, p2, p3, steps: int = 16) -> list[tuple[float, float]]:
+    pts = []
+    for i in range(1, steps + 1):
+        t = i / steps
+        mt = 1.0 - t
+        x = mt**3 * p0[0] + 3 * mt**2 * t * p1[0] + 3 * mt * t**2 * p2[0] + t**3 * p3[0]
+        y = mt**3 * p0[1] + 3 * mt**2 * t * p1[1] + 3 * mt * t**2 * p2[1] + t**3 * p3[1]
+        pts.append((x, y))
+    return pts
+
+
+def _rotate_point(x: float, y: float, cx: float, cy: float, angle_deg: float) -> tuple[float, float]:
+    rx, ry = _rotate_xy(x - cx, y - cy, angle_deg)
+    return cx + rx, cy + ry
+
+
+def _rect_points(x: float, y: float, w: float, h: float, rot: float, round_r: float) -> list[tuple[float, float]]:
+    """Rect from EasyEDA `R` command: (x, y) = top-left (larger y), extends to y-h."""
+    top_y, bottom_y = y, y - h
+    r = max(0.0, min(float(round_r), abs(w) / 2.0, abs(h) / 2.0))
+    pts: list[tuple[float, float]] = []
+    if r <= 1e-9:
+        pts = [(x, top_y), (x + w, top_y), (x + w, bottom_y), (x, bottom_y), (x, top_y)]
+    else:
+        pts.append((x + r, top_y))
+        pts.append((x + w - r, top_y))
+        pts.extend(_sample_arc((x + w - r, top_y), (x + w, top_y - r), -90.0))
+        pts.append((x + w, bottom_y + r))
+        pts.extend(_sample_arc((x + w, bottom_y + r), (x + w - r, bottom_y), -90.0))
+        pts.append((x + r, bottom_y))
+        pts.extend(_sample_arc((x + r, bottom_y), (x, bottom_y + r), -90.0))
+        pts.append((x, top_y - r))
+        pts.extend(_sample_arc((x, top_y - r), (x + r, top_y), -90.0))
+    if rot:
+        cx, cy = x + w / 2.0, (top_y + bottom_y) / 2.0
+        pts = [_rotate_point(px, py, cx, cy, rot) for px, py in pts]
+    return pts
+
+
+def _circle_points(cx: float, cy: float, r: float) -> list[tuple[float, float]]:
+    steps = 36
+    pts = [(cx + r * math.cos(2 * math.pi * i / steps), cy + r * math.sin(2 * math.pi * i / steps))
+           for i in range(steps)]
+    pts.append(pts[0])
+    return pts
+
+
+def _parse_one_path(tokens: list[Any]) -> list[list[tuple[float, float]]]:
+    """Parse one EasyEDA polygon source array (raw units, y-up) into subpaths of points."""
+    if not isinstance(tokens, list) or not tokens:
         return []
-    # 真实 EDA 写覆铜边框时 path 是「源数组的数组」：[[15,15,"L",15,1385,...]]；
-    # 合成数据是扁平数组。取第一段子多边形即可满足单块覆铜/板框的面积与点数判断。
-    if path_data and all(isinstance(item, list) for item in path_data):
-        flat: list[Any] = []
+    if isinstance(tokens[0], str) and tokens[0].upper() == "R" and len(tokens) >= 5:
+        vals = [float(v) for v in tokens[1:]]
+        x, y, w, h = vals[0], vals[1], vals[2], vals[3]
+        rot = vals[4] if len(vals) > 4 else 0.0
+        rnd = vals[5] if len(vals) > 5 else 0.0
+        return [_rect_points(x, y, w, h, rot, rnd)]
+    if isinstance(tokens[0], str) and tokens[0].upper() == "CIRCLE" and len(tokens) >= 4:
+        cx, cy, r = (float(v) for v in tokens[1:4])
+        return [_circle_points(cx, cy, r)]
+
+    pts: list[tuple[float, float]] = []
+    cur: tuple[float, float] | None = None
+    i, n = 0, len(tokens)
+    while i < n:
+        t = tokens[i]
+        if isinstance(t, str):
+            up = t.upper()
+            if up in ("ARC", "CARC") and i + 3 < n + 1:
+                angle = float(tokens[i + 1])
+                ex, ey = float(tokens[i + 2]), float(tokens[i + 3])
+                if cur is not None:
+                    if up == "ARC":
+                        pts.extend(_sample_arc(cur, (ex, ey), angle))
+                    else:
+                        # 中心圆弧：把当前点当作圆心、按半径到 end 的起点无法还原时按直线回退
+                        pts.append((ex, ey))
+                else:
+                    pts.append((ex, ey))
+                cur = (ex, ey)
+                i += 4
+                continue
+            if up == "C":
+                j = i + 1
+                nums: list[float] = []
+                while j < n and not isinstance(tokens[j], str):
+                    nums.append(float(tokens[j]))
+                    j += 1
+                if cur is not None and len(nums) >= 6:
+                    k = 0
+                    while k + 5 < len(nums):
+                        p1 = (nums[k], nums[k + 1])
+                        p2 = (nums[k + 2], nums[k + 3])
+                        p3 = (nums[k + 4], nums[k + 5])
+                        pts.extend(_sample_cubic(cur, p1, p2, p3))
+                        cur = p3
+                        k += 6
+                elif cur is not None and nums:
+                    cur = (nums[-2], nums[-1]) if len(nums) >= 2 else cur
+                i = j
+                continue
+            i += 1
+            continue
+        if cur is not None or pts:
+            x, y = float(tokens[i]), float(tokens[i + 1])
+            pts.append((x, y))
+            cur = (x, y)
+            i += 2
+        else:
+            x, y = float(tokens[i]), float(tokens[i + 1])
+            pts.append((x, y))
+            cur = (x, y)
+            i += 2
+    return [pts] if pts else []
+
+
+def _parse_poly_paths(path_data: Any, unit_mm: float = 0.0254) -> list[list[tuple[float, float]]]:
+    """Parse an EasyEDA polygon source array (possibly nested) into subpath point lists in mm.
+
+    Supports `L` polylines, `ARC`/`CARC`, cubic bezier `C`, `R` rectangles (with rotation
+    and corner radius) and `CIRCLE`. Subpath boundaries are preserved instead of flattening.
+    """
+    if not isinstance(path_data, list) or not path_data:
+        return []
+    if all(isinstance(item, list) for item in path_data):
+        out: list[list[tuple[float, float]]] = []
         for sub in path_data:
-            flat.extend(sub)
-        path_data = flat
-    nums: list[float] = []
-    for item in path_data:
-        if isinstance(item, (int, float)):
-            nums.append(float(item))
-    points: list[tuple[float, float]] = []
-    for i in range(0, len(nums) - 1, 2):
-        points.append((mil_to_mm(nums[i]), mil_to_mm(nums[i + 1])))
-    return points
+            out.extend(_parse_poly_paths(sub, unit_mm))
+        return out
+    raw = _parse_one_path(path_data)
+    return [[(x * unit_mm, y * unit_mm) for x, y in sub] for sub in raw if sub]
+
+
+def _parse_poly_path(path_data: Any) -> list[tuple[float, float]]:
+    """Backward-compatible helper: mm vertices of the first subpath."""
+    paths = _parse_poly_paths(path_data)
+    return paths[0] if paths else []
 
 
 def _points_close(p1: tuple[float, float], p2: tuple[float, float], tol: float = 0.01) -> bool:
@@ -345,6 +499,31 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
         )):
             snapshot.outline_write_block = "复杂板框路径需要编辑器复核"
 
+    # 真实填充铜皮（POURED）：id 形如 ["POURED","e693"]，指向对应 POUR 记录；坐标单位 10 mil。
+    poured_fills: dict[str, list[list[tuple[float, float]]]] = {}
+    for (rtype, rid), rec in active.items():
+        if rtype != "POURED" or not isinstance(rec.body, dict):
+            continue
+        pour_id = rid
+        if rid.startswith("["):
+            try:
+                arr = json.loads(rid)
+                if isinstance(arr, list) and len(arr) >= 2:
+                    pour_id = str(arr[1])
+            except json.JSONDecodeError:
+                pass
+        polygons: list[list[tuple[float, float]]] = []
+        fills = rec.body.get("pourFill") or []
+        if isinstance(fills, list):
+            for fill in fills:
+                if not isinstance(fill, dict):
+                    continue
+                for sub in _parse_poly_paths(fill.get("path"), unit_mm=POUR_FILL_UNIT_MM):
+                    if len(sub) >= 3:
+                        polygons.append(sub)
+        if polygons:
+            poured_fills[pour_id] = polygons
+
     copper_layers: set[int] = set()
     nets: set[str] = set()
     pad_nets: dict[tuple[str, str], str] = {}
@@ -622,17 +801,19 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                 )
         elif rtype in ("POLY", "POUR"):
             layer_id = int(b.get("layerId", 1))
-            pts = _parse_poly_path(b.get("path"))
+            subpaths = _parse_poly_paths(b.get("path"))
+            pts = subpaths[0] if subpaths else []
             if layer_id in outline_ids and pts:
-                closed = len(pts) >= 3 and _points_close(pts[0], pts[-1])
-                snapshot.outlines.append(
-                    OutlineSegment(
-                        id=rid,
-                        points_mm=pts,
-                        width_mm=mil_to_mm(float(b.get("width", 10.0))),
-                        closed=closed,
+                for sub in subpaths:
+                    closed = len(sub) >= 3 and _points_close(sub[0], sub[-1])
+                    snapshot.outlines.append(
+                        OutlineSegment(
+                            id=rid,
+                            points_mm=sub,
+                            width_mm=mil_to_mm(float(b.get("width", 10.0))),
+                            closed=closed,
+                        )
                     )
-                )
             elif pts and (rtype == "POUR" or str(b.get("polyType", "")).upper() == "POUR" or b.get("netName")):
                 net = str(b.get("netName") or "")
                 if net:
@@ -643,6 +824,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                         net_name=net,
                         layer_id=layer_id,
                         points_mm=pts,
+                        fill_polygons_mm=poured_fills.get(rid, []),
                     )
                 )
         elif rtype in ("TEXT", "STRING"):
@@ -666,6 +848,37 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                         angle=float(b.get("angle", 0.0)),
                     )
                 )
+        elif rtype == "LAYER_FILL":
+            # 内电层（Plane）填充：id 为 ["LAYER_FILL", 层号]，fill 数组带 netName 与 mil 单位 path。
+            layer_id = 0
+            if rid.startswith("["):
+                try:
+                    arr = json.loads(rid)
+                    if isinstance(arr, list) and len(arr) >= 2:
+                        layer_id = int(arr[1])
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    layer_id = 0
+            by_net: dict[str, list[list[tuple[float, float]]]] = {}
+            for fill in b.get("fill") or []:
+                if not isinstance(fill, dict):
+                    continue
+                net = str(fill.get("netName") or "")
+                for sub in _parse_poly_paths(fill.get("path")):
+                    if len(sub) >= 3:
+                        by_net.setdefault(net, []).append(sub)
+            for net, polys in by_net.items():
+                if net:
+                    nets.add(net)
+                if layer_id:
+                    snapshot.pours.append(
+                        CopperPourInfo(
+                            id=rid,
+                            net_name=net,
+                            layer_id=layer_id,
+                            points_mm=polys[0],
+                            fill_polygons_mm=polys,
+                        )
+                    )
 
     snapshot.nets = sorted(nets)
     return snapshot

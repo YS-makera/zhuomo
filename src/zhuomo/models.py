@@ -185,6 +185,8 @@ class CopperPourInfo:
     net_name: str
     layer_id: int
     points_mm: list[tuple[float, float]]
+    # 实际填充的铜皮多边形（来自 POURED.pourFill，可能有多个岛/孤岛），空表示只有设计边界
+    fill_polygons_mm: list[list[tuple[float, float]]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

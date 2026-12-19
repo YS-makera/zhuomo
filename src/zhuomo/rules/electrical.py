@@ -167,14 +167,40 @@ class CriticalRefGndRule(BaseRule):
         else:
             is_critical = lambda net: _matches_any(net, patterns)
 
-        gnd_polys: list[tuple[int, Polygon]] = []
+        # 有 POURED 实际填充时按填充岛算覆盖率；只有设计边界时退回边界并标注「近似」。
+        # 同一层可能既有填充覆铜又有仅边界的覆铜，逐层记下依据来源。
+        gnd_polys_by_layer: dict[int, list[Polygon]] = defaultdict(list)
+        basis_by_layer: dict[int, set[str]] = defaultdict(set)
+        unparsed_gnd_layers: set[int] = set()
         for pour in snapshot.pours:
-            if pour.net_name.upper() in ("GND", "AGND", "DGND", "PGND") and len(pour.points_mm) >= 3:
+            if pour.net_name.upper() not in ("GND", "AGND", "DGND", "PGND"):
+                continue
+            layer = pour.layer_id
+            got: list[Polygon] = []
+            fills = getattr(pour, "fill_polygons_mm", None) or []
+            for pts in fills:
+                if len(pts) < 3:
+                    continue
+                poly = Polygon(pts)
+                if not poly.is_valid:
+                    poly = poly.buffer(0)
+                if not poly.is_empty and poly.area > 1e-9:
+                    got.append(poly)
+            if got:
+                basis_by_layer[layer].add("filled")
+            elif len(pour.points_mm) >= 3:
                 poly = Polygon(pour.points_mm)
                 if not poly.is_valid:
                     poly = poly.buffer(0)
-                if not poly.is_empty:
-                    gnd_polys.append((pour.layer_id, poly))
+                if not poly.is_empty and poly.area > 1e-9:
+                    got.append(poly)
+                    basis_by_layer[layer].add("boundary")
+            if got:
+                gnd_polys_by_layer[layer].extend(got)
+            else:
+                unparsed_gnd_layers.add(layer)
+
+        layer_unions = {layer: unary_union(polys) for layer, polys in gnd_polys_by_layer.items()}
 
         findings: list[Finding] = []
         for trk in snapshot.tracks:
@@ -184,8 +210,8 @@ class CriticalRefGndRule(BaseRule):
             line = LineString([(trk.start_x_mm, trk.start_y_mm), (trk.end_x_mm, trk.end_y_mm)])
             if line.length <= 1e-4:
                 continue
-            ref_geoms = [poly for layer_id, poly in gnd_polys if layer_id != trk.layer_id]
-            if not ref_geoms:
+            ref_layers = [layer for layer in layer_unions if layer != trk.layer_id]
+            if not ref_layers:
                 if snapshot.pours or snapshot.layer_count >= 4:
                     mid_x = (trk.start_x_mm + trk.end_x_mm) / 2.0
                     mid_y = (trk.start_y_mm + trk.end_y_mm) / 2.0
@@ -199,27 +225,48 @@ class CriticalRefGndRule(BaseRule):
                             element_ids=[trk.id],
                             fixable=False,
                             suggestion="为关键信号相邻层补充完整 GND 敷铜并避免跨分割",
-                            metadata={"net": net, "coverage": 0.0, "source": semantic.source if use_model else "static"},
+                            metadata={
+                                "net": net,
+                                "coverage": 0.0,
+                                "source": semantic.source if use_model else "static",
+                                "pending": bool(unparsed_gnd_layers),
+                            },
                         )
                     )
                 continue
 
-            ref_union = unary_union(ref_geoms)
+            ref_union = unary_union([layer_unions[layer] for layer in ref_layers])
             cov = line.intersection(ref_union).length / line.length
             if cov < min_cov - 1e-4:
+                ref_basis = (
+                    "filled"
+                    if all(basis_by_layer.get(layer) == {"filled"} for layer in ref_layers)
+                    else "boundary"
+                )
                 mid_x = (trk.start_x_mm + trk.end_x_mm) / 2.0
                 mid_y = (trk.start_y_mm + trk.end_y_mm) / 2.0
+                basis_note = "" if ref_basis == "filled" else "（按覆铜边界估算，未解析到 POURED 实际填充）"
                 findings.append(
                     Finding(
                         rule_id=self.rule_id,
                         category=self.category,
                         severity="warning",
-                        message=f"关键信号 {net} 走线 {trk.id} 参考地覆盖率仅 {cov * 100:.1f}%（要求 >= {min_cov * 100:.0f}%）",
+                        message=(
+                            f"关键信号 {net} 走线 {trk.id} 参考地覆盖率仅 {cov * 100:.1f}%"
+                            f"（要求 >= {min_cov * 100:.0f}%）{basis_note}"
+                        ),
                         coordinates_mm=[Point2D(mid_x, mid_y)],
                         element_ids=[trk.id],
                         fixable=False,
                         suggestion="调整关键信号路径或补全相邻层 GND 敷铜，避免跨越电源分割槽",
-                        metadata={"net": net, "coverage": round(cov, 4), "source": semantic.source if use_model else "static"},
+                        metadata={
+                            "net": net,
+                            "coverage": round(cov, 4),
+                            "source": semantic.source if use_model else "static",
+                            "reference_layers": sorted(ref_layers),
+                            "reference_basis": ref_basis,
+                            "pending": bool(unparsed_gnd_layers),
+                        },
                     )
                 )
         return findings
