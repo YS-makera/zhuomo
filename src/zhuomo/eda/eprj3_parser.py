@@ -120,8 +120,12 @@ def _circle_points(cx: float, cy: float, r: float) -> list[tuple[float, float]]:
     return pts
 
 
-def _parse_one_path(tokens: list[Any]) -> list[list[tuple[float, float]]]:
-    """Parse one EasyEDA polygon source array (raw units, y-up) into subpaths of points."""
+def _parse_one_path(tokens: list[Any], arc_scale: float = 1.0) -> list[list[tuple[float, float]]]:
+    """Parse one EasyEDA polygon source array (raw units, y-up) into subpaths of points.
+
+    *arc_scale* 用于记录类型自身的角度单位差异：`LAYER_FILL` 的 ARC 角度是 0.1°（如 1800 = 180°），
+    其余记录（POLY/POUR/POURED）角度为度。截断的参数会被忽略而不是抛 IndexError。
+    """
     if not isinstance(tokens, list) or not tokens:
         return []
     if isinstance(tokens[0], str) and tokens[0].upper() == "R" and len(tokens) >= 5:
@@ -141,8 +145,10 @@ def _parse_one_path(tokens: list[Any]) -> list[list[tuple[float, float]]]:
         t = tokens[i]
         if isinstance(t, str):
             up = t.upper()
-            if up in ("ARC", "CARC") and i + 3 < n + 1:
-                angle = float(tokens[i + 1])
+            if up in ("ARC", "CARC"):
+                if i + 3 >= n:
+                    break  # 参数不全（如 [0,0,"ARC",90,1]），丢弃该指令
+                angle = float(tokens[i + 1]) * arc_scale
                 ex, ey = float(tokens[i + 2]), float(tokens[i + 3])
                 if cur is not None:
                     if up == "ARC":
@@ -177,11 +183,15 @@ def _parse_one_path(tokens: list[Any]) -> list[list[tuple[float, float]]]:
             i += 1
             continue
         if cur is not None or pts:
+            if i + 1 >= n:
+                break
             x, y = float(tokens[i]), float(tokens[i + 1])
             pts.append((x, y))
             cur = (x, y)
             i += 2
         else:
+            if i + 1 >= n:
+                break
             x, y = float(tokens[i]), float(tokens[i + 1])
             pts.append((x, y))
             cur = (x, y)
@@ -189,7 +199,7 @@ def _parse_one_path(tokens: list[Any]) -> list[list[tuple[float, float]]]:
     return [pts] if pts else []
 
 
-def _parse_poly_paths(path_data: Any, unit_mm: float = 0.0254) -> list[list[tuple[float, float]]]:
+def _parse_poly_paths(path_data: Any, unit_mm: float = 0.0254, arc_scale: float = 1.0) -> list[list[tuple[float, float]]]:
     """Parse an EasyEDA polygon source array (possibly nested) into subpath point lists in mm.
 
     Supports `L` polylines, `ARC`/`CARC`, cubic bezier `C`, `R` rectangles (with rotation
@@ -200,9 +210,9 @@ def _parse_poly_paths(path_data: Any, unit_mm: float = 0.0254) -> list[list[tupl
     if all(isinstance(item, list) for item in path_data):
         out: list[list[tuple[float, float]]] = []
         for sub in path_data:
-            out.extend(_parse_poly_paths(sub, unit_mm))
+            out.extend(_parse_poly_paths(sub, unit_mm, arc_scale))
         return out
-    raw = _parse_one_path(path_data)
+    raw = _parse_one_path(path_data, arc_scale)
     return [[(x * unit_mm, y * unit_mm) for x, y in sub] for sub in raw if sub]
 
 
@@ -500,7 +510,9 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             snapshot.outline_write_block = "复杂板框路径需要编辑器复核"
 
     # 真实填充铜皮（POURED）：id 形如 ["POURED","e693"]，指向对应 POUR 记录；坐标单位 10 mil。
-    poured_fills: dict[str, list[list[tuple[float, float]]]] = {}
+    # 只取实心填充（fill=true）；fill=false 的描边不算铜皮。每个填充对象的 path 内可能
+    # 有外环 + 多个反向内环（挖空），组内按偶奇规则处理，保留环分组。
+    poured_fills: dict[str, list[list[list[tuple[float, float]]]]] = {}
     for (rtype, rid), rec in active.items():
         if rtype != "POURED" or not isinstance(rec.body, dict):
             continue
@@ -512,19 +524,21 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                     pour_id = str(arr[1])
             except json.JSONDecodeError:
                 pass
-        polygons: list[list[tuple[float, float]]] = []
+        shapes: list[list[list[tuple[float, float]]]] = []
         fills = rec.body.get("pourFill") or []
         if isinstance(fills, list):
             for fill in fills:
-                if not isinstance(fill, dict):
+                if not isinstance(fill, dict) or not fill.get("fill"):
                     continue
-                for sub in _parse_poly_paths(fill.get("path"), unit_mm=POUR_FILL_UNIT_MM):
-                    if len(sub) >= 3:
-                        polygons.append(sub)
-        if polygons:
-            poured_fills[pour_id] = polygons
+                rings = [sub for sub in _parse_poly_paths(fill.get("path"), unit_mm=POUR_FILL_UNIT_MM)
+                         if len(sub) >= 3]
+                if rings:
+                    shapes.append(rings)
+        if shapes:
+            poured_fills[pour_id] = shapes
 
     copper_layers: set[int] = set()
+    copper_phys: list[tuple[int, int]] = []  # (zIndex, layerId)
     nets: set[str] = set()
     pad_nets: dict[tuple[str, str], str] = {}
     pad_nets_by_local: dict[tuple[str, str], str] = {}
@@ -551,6 +565,9 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             # 铜层 = Top(1) / Bottom(2) / Inner1..Inner32(15..46)
             if lid_int in (1, 2) or 15 <= lid_int <= 46:
                 copper_layers.add(lid_int)
+                z = body.get("zIndex")
+                if isinstance(z, (int, float)):
+                    copper_phys.append((int(z), lid_int))
         elif rtype == "NET":
             net_name = str(body.get("name", ""))
             if not net_name and rid.startswith("["):
@@ -585,6 +602,8 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
 
     if copper_layers:
         snapshot.layer_count = len(copper_layers)
+    if copper_phys:
+        snapshot.copper_stack = [layer for _, layer in sorted(copper_phys)]
 
     comp_map: dict[str, ComponentInfo] = {}
     for (rtype, rid), rec in active.items():
@@ -824,7 +843,37 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                         net_name=net,
                         layer_id=layer_id,
                         points_mm=pts,
-                        fill_polygons_mm=poured_fills.get(rid, []),
+                        fill_shapes_mm=poured_fills.get(rid, []),
+                    )
+                )
+        elif rtype == "ARC":
+            # 独立圆弧走线：起点 + 终点 + 圆弧角（DOT 型；逆时针为正，坐标 mil）。CENT 型按端点圆弧近似。
+            net = str(b.get("netName") or "")
+            if net:
+                nets.add(net)
+            layer_id = int(b.get("layerId", 1))
+            s = (mil_to_mm(float(b.get("startX", 0.0))), mil_to_mm(float(b.get("startY", 0.0))))
+            e = (mil_to_mm(float(b.get("endX", 0.0))), mil_to_mm(float(b.get("endY", 0.0))))
+            angle = float(b.get("angle", 0.0))
+            arc_pts = [s, *_sample_arc(s, e, angle)]
+            width = mil_to_mm(float(b.get("width", 10.0)))
+            if layer_id in outline_ids:
+                closed = len(arc_pts) >= 3 and _points_close(arc_pts[0], arc_pts[-1])
+                snapshot.outlines.append(
+                    OutlineSegment(id=rid, points_mm=arc_pts, width_mm=width, closed=closed)
+                )
+            else:
+                snapshot.tracks.append(
+                    TrackInfo(
+                        id=rid,
+                        start_x_mm=s[0],
+                        start_y_mm=s[1],
+                        end_x_mm=e[0],
+                        end_y_mm=e[1],
+                        width_mm=width,
+                        layer_id=layer_id,
+                        net_name=net,
+                        points_mm=arc_pts,
                     )
                 )
         elif rtype in ("TEXT", "STRING"):
@@ -850,6 +899,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                 )
         elif rtype == "LAYER_FILL":
             # 内电层（Plane）填充：id 为 ["LAYER_FILL", 层号]，fill 数组带 netName 与 mil 单位 path。
+            # 该记录类型 ARC 角度以 0.1° 为单位（1800 = 180°），与 POLY/POUR 的度不同。
             layer_id = 0
             if rid.startswith("["):
                 try:
@@ -858,15 +908,16 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                         layer_id = int(arr[1])
                 except (json.JSONDecodeError, TypeError, ValueError):
                     layer_id = 0
-            by_net: dict[str, list[list[tuple[float, float]]]] = {}
+            by_net: dict[str, list[list[list[tuple[float, float]]]]] = {}
             for fill in b.get("fill") or []:
                 if not isinstance(fill, dict):
                     continue
                 net = str(fill.get("netName") or "")
-                for sub in _parse_poly_paths(fill.get("path")):
-                    if len(sub) >= 3:
-                        by_net.setdefault(net, []).append(sub)
-            for net, polys in by_net.items():
+                rings = [sub for sub in _parse_poly_paths(fill.get("path"), arc_scale=0.1)
+                         if len(sub) >= 3]
+                if rings:
+                    by_net.setdefault(net, []).append(rings)
+            for net, shapes in by_net.items():
                 if net:
                     nets.add(net)
                 if layer_id:
@@ -875,10 +926,48 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                             id=rid,
                             net_name=net,
                             layer_id=layer_id,
-                            points_mm=polys[0],
-                            fill_polygons_mm=polys,
+                            points_mm=shapes[0][0],
+                            fill_shapes_mm=shapes,
                         )
+                    )
+
+    # 填充几何的板框范围检查：超出板框（含 1mm 余量）或面积离谱时标记待核，
+    # 避免单位/角度读错后被规则当成有效参考地。
+    if snapshot.outlines and snapshot.pours:
+        xs = [p[0] for seg in snapshot.outlines for p in seg.points_mm]
+        ys = [p[1] for seg in snapshot.outlines for p in seg.points_mm]
+        if xs and ys:
+            xmin, xmax, ymin, ymax = min(xs), max(xs), min(ys), max(ys)
+            board_area = max(0.0, (xmax - xmin) * (ymax - ymin))
+            for pour in snapshot.pours:
+                if not pour.fill_shapes_mm:
+                    continue
+                fxs = [p[0] for shape in pour.fill_shapes_mm for ring in shape for p in ring]
+                fys = [p[1] for shape in pour.fill_shapes_mm for ring in shape for p in ring]
+                inside = (min(fxs) >= xmin - 1.0 and max(fxs) <= xmax + 1.0
+                          and min(fys) >= ymin - 1.0 and max(fys) <= ymax + 1.0)
+                area = 0.0
+                for shape in pour.fill_shapes_mm:
+                    for idx, ring in enumerate(shape):
+                        ring_area = abs(_ring_area(ring))
+                        area += ring_area if idx == 0 else -ring_area
+                too_big = board_area > 0 and area > board_area * 1.5
+                if not inside or too_big:
+                    pour.geometry_suspect = True
+                    snapshot.parse_notes.append(
+                        f"{pour.id}（{pour.net_name}，层 {pour.layer_id}）填充几何超出板框范围或面积异常，"
+                        f"疑似单位/角度读取问题，参考地判定按待核处理"
                     )
 
     snapshot.nets = sorted(nets)
     return snapshot
+
+
+def _ring_area(ring: list[tuple[float, float]]) -> float:
+    """有向鞋带面积（仅用于范围检查的快速估算）。"""
+    s = 0.0
+    for i in range(len(ring)):
+        x1, y1 = ring[i]
+        x2, y2 = ring[(i + 1) % len(ring)]
+        s += x1 * y2 - x2 * y1
+    return s / 2.0

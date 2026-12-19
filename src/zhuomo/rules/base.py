@@ -160,5 +160,5 @@ class RuleEngine:
             stats=stats,
             semantic_degraded=semantic_degraded,
             semantic_degraded_reason=semantic_degraded_reason,
-            review_items=list(sem.review_items),
+            review_items=[*list(getattr(snapshot, "parse_notes", None) or []), *sem.review_items],
         )

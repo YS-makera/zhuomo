@@ -80,7 +80,7 @@ class CriticalRefGndGeometryTests(unittest.TestCase):
             id="p1", net_name="GND", layer_id=2,
             points_mm=[(0, 0), (1, 0), (1, 0.1), (0, 0.1)],
             # 实际填充只有一条细边：覆盖率约 10%，低于 95%
-            fill_polygons_mm=[[(0, 0), (0.1, 0), (0.1, 0.1), (0, 0.1)]],
+            fill_shapes_mm=[[[(0, 0), (0.1, 0), (0.1, 0.1), (0, 0.1)]]],
         ))
         findings = self.rule.check(snap, self.cfg, self.semantic)
         self.assertEqual(len(findings), 1)
@@ -110,7 +110,7 @@ class CriticalRefGndGeometryTests(unittest.TestCase):
         snap.pours.append(CopperPourInfo(
             id="p1", net_name="GND", layer_id=2,
             points_mm=[(0, 0), (1.2, 0), (1.2, 0.1), (0, 0.1)],
-            fill_polygons_mm=[[(0, 0), (1.2, 0), (1.2, 0.1), (0, 0.1)]],
+            fill_shapes_mm=[[[(0, 0), (1.2, 0), (1.2, 0.1), (0, 0.1)]]],
         ))
         self.assertEqual(self.rule.check(snap, self.cfg, self.semantic), [])
 
@@ -129,7 +129,7 @@ class InnerPlaneFillTests(unittest.TestCase):
         inner = [p for p in snap.pours if p.layer_id == 15]
         self.assertEqual(len(inner), 1)
         self.assertEqual(inner[0].net_name, "GND")
-        self.assertTrue(inner[0].fill_polygons_mm)
+        self.assertTrue(inner[0].fill_shapes_mm)
 
 
 if __name__ == "__main__":

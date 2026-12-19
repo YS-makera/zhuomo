@@ -158,9 +158,18 @@ class TrackInfo:
     width_mm: float
     layer_id: int = 1
     net_name: str = ""
+    # 圆弧走线（独立 ARC 对象）的采样折线；空列表表示直线走线
+    points_mm: list[tuple[float, float]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def track_points(trk: "TrackInfo") -> list[tuple[float, float]]:
+    """走线几何：圆弧用采样折线，直线用两端点。"""
+    if trk.points_mm:
+        return list(trk.points_mm)
+    return [(trk.start_x_mm, trk.start_y_mm), (trk.end_x_mm, trk.end_y_mm)]
 
 
 @dataclass
@@ -185,8 +194,11 @@ class CopperPourInfo:
     net_name: str
     layer_id: int
     points_mm: list[tuple[float, float]]
-    # 实际填充的铜皮多边形（来自 POURED.pourFill，可能有多个岛/孤岛），空表示只有设计边界
-    fill_polygons_mm: list[list[tuple[float, float]]] = field(default_factory=list)
+    # 实际填充的铜皮（来自 POURED.pourFill 的实心填充 / LAYER_FILL 内电层）。
+    # 每个 shape = [外环, 内环...]（偶奇规则，内环为挖空）；空表示只有设计边界。
+    fill_shapes_mm: list[list[list[tuple[float, float]]]] = field(default_factory=list)
+    # 填充几何超出板框范围（单位/角度可疑），规则应按待核处理
+    geometry_suspect: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -198,6 +210,7 @@ class BoardSnapshot:
     pcb_file: Path | None = None
     sch_files: list[Path] = field(default_factory=list)
     layer_count: int = 2
+    copper_stack: list[int] = field(default_factory=list)
     components: list[ComponentInfo] = field(default_factory=list)
     pads: list[PadInfo] = field(default_factory=list)
     silkscreens: list[SilkscreenInfo] = field(default_factory=list)
@@ -208,6 +221,7 @@ class BoardSnapshot:
     nets: list[str] = field(default_factory=list)
     outline_layer_id: int | None = None
     outline_write_block: str = ""
+    parse_notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {

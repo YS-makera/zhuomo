@@ -32,6 +32,7 @@ from zhuomo.models import (
     SemanticContext,
     SilkscreenInfo,
     mm_to_mil,
+    track_points,
 )
 from zhuomo.rules.base import RuleEngine
 from zhuomo.rules.manufacturing import (
@@ -733,7 +734,7 @@ class FixEngine:
         for trk in snapshot.tracks:
             if trk.id in attached_ids or (via.net_name and trk.net_name == via.net_name):
                 continue
-            line = LineString([(trk.start_x_mm, trk.start_y_mm), (trk.end_x_mm, trk.end_y_mm)])
+            line = LineString(track_points(trk))
             if new_pt.distance(line) - (via_rad + trk.width_mm / 2.0) < _MIN_TRACK_CLEARANCE_MM:
                 return {
                     "skipped": True,

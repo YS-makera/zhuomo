@@ -211,8 +211,9 @@ class Eprj3ParserTests(unittest.TestCase):
             snap = load_project_snapshot(proj)
             self.assertEqual(len(snap.pours), 1)
             pour = snap.pours[0]
-            self.assertEqual(len(pour.fill_polygons_mm), 1)
-            self.assertAlmostEqual(pour.fill_polygons_mm[0][0][0], 10 * POUR_FILL_UNIT_MM, places=9)
+            self.assertEqual(len(pour.fill_shapes_mm), 1)
+            self.assertEqual(len(pour.fill_shapes_mm[0]), 1)
+            self.assertAlmostEqual(pour.fill_shapes_mm[0][0][0][0], 10 * POUR_FILL_UNIT_MM, places=9)
 
     def test_board_outline_rect_shorthand_is_closed(self) -> None:
         """真实板框 R 简写必须解析为闭合矩形（此前被读成 3 点三角形）。"""

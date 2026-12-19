@@ -11,10 +11,16 @@ def _board_svg(board):
     points = [p for outline in board.outlines for p in outline.points_mm]
     shapes = []
     for tr in board.tracks:
-        points.extend([(tr.start_x_mm, tr.start_y_mm), (tr.end_x_mm, tr.end_y_mm)])
+        pts = tr.points_mm or [(tr.start_x_mm, tr.start_y_mm), (tr.end_x_mm, tr.end_y_mm)]
+        points.extend(pts)
         color = "#49ad99" if tr.layer_id == 1 else "#6384db"
-        shapes.append(f'<line x1="{tr.start_x_mm}" y1="{-tr.start_y_mm}" x2="{tr.end_x_mm}" '
-                      f'y2="{-tr.end_y_mm}" stroke="{color}" stroke-width="{tr.width_mm}" opacity=".66"/>')
+        if len(pts) > 2:
+            path = " ".join(f"{x},{-y}" for x, y in pts)
+            shapes.append(f'<polyline points="{path}" fill="none" stroke="{color}" '
+                          f'stroke-width="{tr.width_mm}" opacity=".66"/>')
+        else:
+            shapes.append(f'<line x1="{pts[0][0]}" y1="{-pts[0][1]}" x2="{pts[-1][0]}" '
+                          f'y2="{-pts[-1][1]}" stroke="{color}" stroke-width="{tr.width_mm}" opacity=".66"/>')
     for pad in board.pads:
         points.append((pad.x_mm, pad.y_mm))
         radius = min(pad.width_mm, pad.height_mm) / 2 if pad.shape.upper() in ("CIRCLE", "ROUND") else .07

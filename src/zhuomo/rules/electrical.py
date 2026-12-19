@@ -21,10 +21,42 @@ from zhuomo.models import (
     PadInfo,
     Point2D,
     SemanticContext,
+    track_points,
 )
 from zhuomo.rules.base import BaseRule
 
 _CONNECT_TOL_MM = 0.05
+
+
+def _shape_geometry(shape: list[list[tuple[float, float]]]) -> Polygon | None:
+    """把「外环 + 内环」的填充组按偶奇规则变成带孔几何；无效环先 buffer(0) 修正。"""
+    rings = [ring for ring in shape if len(ring) >= 3]
+    if not rings:
+        return None
+    geom = Polygon(rings[0])
+    if not geom.is_valid:
+        geom = geom.buffer(0)
+    for ring in rings[1:]:
+        hole = Polygon(ring)
+        if not hole.is_valid:
+            hole = hole.buffer(0)
+        geom = geom.symmetric_difference(hole)
+    return None if geom.is_empty else geom
+
+
+def _adjacent_layers(stack: list[int], layer_id: int) -> list[int]:
+    """按物理叠层（顶→底）取相邻铜层；层不在叠层中时返回空列表。"""
+    if layer_id not in stack:
+        return []
+    idx = stack.index(layer_id)
+    return [stack[j] for j in (idx - 1, idx + 1) if 0 <= j < len(stack)]
+
+
+def _track_midpoint(trk) -> tuple[float, float]:
+    pts = track_points(trk)
+    if len(pts) >= 3:
+        return pts[len(pts) // 2]
+    return ((pts[0][0] + pts[-1][0]) / 2.0, (pts[0][1] + pts[-1][1]) / 2.0)
 
 
 def _compile_patterns(patterns: list[str]) -> list[re.Pattern[str]]:
@@ -65,8 +97,7 @@ class PowerTraceWidthRule(BaseRule):
                 continue
 
             if trk.width_mm < req_w - 1e-4:
-                mid_x = (trk.start_x_mm + trk.end_x_mm) / 2.0
-                mid_y = (trk.start_y_mm + trk.end_y_mm) / 2.0
+                mid_x, mid_y = _track_midpoint(trk)
                 findings.append(
                     Finding(
                         rule_id=self.rule_id,
@@ -110,7 +141,7 @@ class DanglingNetRule(BaseRule):
             if len(pour.points_mm) >= 3:
                 add(Polygon(pour.points_mm).buffer(0), pour.layer_id, pour.net_name, uncertain=True)
         for trk in tracks:
-            line = LineString([(trk.start_x_mm, trk.start_y_mm), (trk.end_x_mm, trk.end_y_mm)])
+            line = LineString(track_points(trk))
             add(line.buffer(max(.001, trk.width_mm / 2)), trk.layer_id, trk.net_name, trk.id)
         index = STRtree(shapes)
 
@@ -167,25 +198,24 @@ class CriticalRefGndRule(BaseRule):
         else:
             is_critical = lambda net: _matches_any(net, patterns)
 
-        # 有 POURED 实际填充时按填充岛算覆盖率；只有设计边界时退回边界并标注「近似」。
-        # 同一层可能既有填充覆铜又有仅边界的覆铜，逐层记下依据来源。
+        # 有实际填充时按填充几何算覆盖率（内环为挖空，按偶奇关系处理）；只有设计边界时
+        # 退回边界并标注「近似」。同一层可能既有填充覆铜又有仅边界的覆铜，逐层记下来源。
         gnd_polys_by_layer: dict[int, list[Polygon]] = defaultdict(list)
         basis_by_layer: dict[int, set[str]] = defaultdict(set)
         unparsed_gnd_layers: set[int] = set()
+        suspect_layers: set[int] = set()
         for pour in snapshot.pours:
             if pour.net_name.upper() not in ("GND", "AGND", "DGND", "PGND"):
                 continue
             layer = pour.layer_id
+            if getattr(pour, "geometry_suspect", False):
+                suspect_layers.add(layer)
+                continue
             got: list[Polygon] = []
-            fills = getattr(pour, "fill_polygons_mm", None) or []
-            for pts in fills:
-                if len(pts) < 3:
-                    continue
-                poly = Polygon(pts)
-                if not poly.is_valid:
-                    poly = poly.buffer(0)
-                if not poly.is_empty and poly.area > 1e-9:
-                    got.append(poly)
+            for shape in getattr(pour, "fill_shapes_mm", None) or []:
+                geom = _shape_geometry(shape)
+                if geom is not None and geom.area > 1e-9:
+                    got.append(geom)
             if got:
                 basis_by_layer[layer].add("filled")
             elif len(pour.points_mm) >= 3:
@@ -201,26 +231,41 @@ class CriticalRefGndRule(BaseRule):
                 unparsed_gnd_layers.add(layer)
 
         layer_unions = {layer: unary_union(polys) for layer, polys in gnd_polys_by_layer.items()}
+        stack = list(getattr(snapshot, "copper_stack", None) or [])
 
         findings: list[Finding] = []
         for trk in snapshot.tracks:
             net = trk.net_name.strip()
             if not net or not is_critical(net):
                 continue
-            line = LineString([(trk.start_x_mm, trk.start_y_mm), (trk.end_x_mm, trk.end_y_mm)])
+            line = LineString(track_points(trk))
             if line.length <= 1e-4:
                 continue
-            ref_layers = [layer for layer in layer_unions if layer != trk.layer_id]
+            mid_x, mid_y = _track_midpoint(trk)
+            if stack and trk.layer_id in stack:
+                # 按物理叠层只取相邻铜层；邻层开槽、远层完整时仍要识别缺口。
+                neighbors = _adjacent_layers(stack, trk.layer_id)
+                ref_layers = [layer for layer in neighbors if layer in layer_unions]
+                pending_neighbors = [layer for layer in neighbors
+                                     if layer in suspect_layers or layer in unparsed_gnd_layers]
+            else:
+                # 无叠层信息（合成板或旧文件）仍沿用「所有异层 GND」的保守算法
+                neighbors = []
+                ref_layers = [layer for layer in layer_unions if layer != trk.layer_id]
+                pending_neighbors = []
+
             if not ref_layers:
                 if snapshot.pours or snapshot.layer_count >= 4:
-                    mid_x = (trk.start_x_mm + trk.end_x_mm) / 2.0
-                    mid_y = (trk.start_y_mm + trk.end_y_mm) / 2.0
+                    pending = bool(unparsed_gnd_layers or suspect_layers or pending_neighbors)
+                    message = f"关键信号 {net} 走线 {trk.id} 邻层缺少 GND 参考地平面"
+                    if pending_neighbors:
+                        message = f"关键信号 {net} 走线 {trk.id} 邻层 GND 覆铜几何待核"
                     findings.append(
                         Finding(
                             rule_id=self.rule_id,
                             category=self.category,
                             severity="warning",
-                            message=f"关键信号 {net} 走线 {trk.id} 邻层缺少 GND 参考地平面",
+                            message=message,
                             coordinates_mm=[Point2D(mid_x, mid_y)],
                             element_ids=[trk.id],
                             fixable=False,
@@ -229,7 +274,8 @@ class CriticalRefGndRule(BaseRule):
                                 "net": net,
                                 "coverage": 0.0,
                                 "source": semantic.source if use_model else "static",
-                                "pending": bool(unparsed_gnd_layers),
+                                "pending": pending,
+                                "neighbor_layers": neighbors,
                             },
                         )
                     )
@@ -243,8 +289,6 @@ class CriticalRefGndRule(BaseRule):
                     if all(basis_by_layer.get(layer) == {"filled"} for layer in ref_layers)
                     else "boundary"
                 )
-                mid_x = (trk.start_x_mm + trk.end_x_mm) / 2.0
-                mid_y = (trk.start_y_mm + trk.end_y_mm) / 2.0
                 basis_note = "" if ref_basis == "filled" else "（按覆铜边界估算，未解析到 POURED 实际填充）"
                 findings.append(
                     Finding(
@@ -265,7 +309,8 @@ class CriticalRefGndRule(BaseRule):
                             "source": semantic.source if use_model else "static",
                             "reference_layers": sorted(ref_layers),
                             "reference_basis": ref_basis,
-                            "pending": bool(unparsed_gnd_layers),
+                            "neighbor_layers": neighbors,
+                            "pending": bool(unparsed_gnd_layers or suspect_layers),
                         },
                     )
                 )
