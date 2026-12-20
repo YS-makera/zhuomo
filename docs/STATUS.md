@@ -20,13 +20,19 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 156 tests ... OK
+Ran 159 tests ... OK
 Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
 以本页 2026-12-20 实测为当前基线，覆盖原 35 项和 10 个用例。交互报告入口为 check --html。providers 验证只证明字段与连接可用，需另做独立判分。
 
 ## 已完成
+
+**2026-12-20 23:07 S2 修复复审（通过）**。上一轮（未提交）`_via_pad_distance_mm` / `_via_copper_contacts` 复审：159 测试 OK、Golden 12/15/0/0、exit 0；三板 compare 1,355 行 hash 不变；学习仓 `docs/verify_remaining_fixes_555.py` 的 via/dangling/lcsc 三个场景独立复跑全 PASS（S2 过孔/焊盘写前 skip；安全过孔 1→0 且原生 DRC 0→0；孤立线 1→0 且逐字节回滚；料号 1→0 且 DRC 1→1）；hub 15 条过孔预览仍为原有跳过原因，无新增 S2 跳过。低风险说明见学习仓 `15-阶段三S2修复复审.md`；上一轮改动仍未提交。
+
+**2026-12-20 完成后署名规则（智能体）**。`AGENTS.md` 第 5 节日志「执行者」为 `<智能体> / <工具或会话>`（写可确认的智能体标识，不写模型名）；第 9 节「完成后署名」：每个智能体完成任务后回复末尾写 `本次完成：<智能体> / <工具或会话>`。原因：模型不一定知道自己的版本号，智能体/工具标识可确认，跨 AI 协作按智能体对账。
+
+**2026-12-20 S2 同网过孔/焊盘断连修复、555 其余三类修复原生 DRC 验证与阶段三人工工程复核**。`src/zhuomo/fixer/engine.py` 新增 `_via_pad_distance_mm` 与 `_via_copper_contacts`，在 `_move_contact_risk` 预演与写后复检中统一覆盖被移过孔与同网/未知网络/异网过孔及焊盘的接触关系（圆焊盘用解析圆距离），修补第 14 号复审 S2；`tests/test_via_contact.py` 新增同网过孔/焊盘跳过、非接触正例及写后断连/异网碰撞逐字节回滚测试，全量测试 `159 tests OK`、Golden 12/15/0/0、exit 0，三板 1,355 条与 `docs/phase3_retest2.jsonl` sha256 相同。学习仓新增 `docs/verify_remaining_fixes_555.py` 在 555 临时副本上用 EDA 4.1.128 原生 DRC 实测补齐其余三类修复（S2 同网过孔/焊盘写前跳过、安全过孔内移 `1→0` DRC `0→0`、孤立走线删除 `1→0` DRC `0→0` 及复检异常逐字节回滚、立创编号未确认退让与 `R1=C23186` 写回 `1→0` DRC `1→1` 无新增，18 会话全闭，原板 SHA256 不变），并落盘 `docs/phase3_engineering_review.md` 完成三板遗留项人工复核（确认交换机 U2 为 RTL8367S-CG/YT9215S 兼容脚位、`HV_SWR` 为内置 Buck 高压供电轨、6 颗 `C0805` 仅静态项为板级大电容误报、核心板 `$1N1170` 为 VCORE 稳压电容脚、hub 底层 187 条叠层特性及 14 端点/15 临界过孔）。
 
 **2026-12-20 R1–R2 修复复审（通过，留 2 条低风险说明）**。独立实跑：156 测试 OK、Golden 12/15/0/0、exit 0；三板 compare 1,355 行与 `docs/phase3_retest2.jsonl` hash 相同。R1：`_via_contacts` 改同网/异网两组，移动过孔扫全部走线、静止过孔扫随动线，新增 `_pour_regions`/`_pour_contact_risk` 保留挖空并按层检查通孔；我上轮的异网过孔反例现在 `skipped`。R2：`PadSpacingRule` 改用 `same_known_net`。说明：S1 任一 `geometry_suspect` 铺铜会让整板过孔内移跳过（四块真板 0 待核）；S2 via↔via 接触不在接触集合；S3 555 原生 DRC 3→0 为 GPT 侧声明，本轮未独立复跑。详见学习仓 `14-阶段三GPT修复复审-R1R2.md`。
 
@@ -94,9 +100,9 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 
 ## 下一步（按优先级）
 
-1. 按第三轮数据复核交换机 209 条、集线器 245 条参考地告警，并核对交换机 U2 型号和 HV_SWR 用途。
-2. 同版本同输入先实测一家模型厂商，独立评判任务正确性，再逐家扩展申报的六家。本机当前 0/6 配置，固定输入回放不算厂商通过。
-3. 录 5~8 分钟演示视频，终端必须可见
+1. **阶段 4 多模型厂商兼容性实测**：同版本同输入先实测一家模型厂商，独立评判任务正确性，再逐家扩展申报的六家。本机当前 0/6 配置，固定输入回放不算厂商通过。
+2. **阶段 5 社区试用与演示视频**：在干净环境按 README 复现并开放试用收集反馈；录 5~8 分钟演示视频（终端可见，含阻塞跳过与 DRC 恶化逐字节回滚，带 `#嘉立创EDA AI生态热身赛`）。
+3. **S1 可选优化（低优先）**：当前保留 `geometry_suspect` 铺铜全局保守跳过策略，仅在边界可信时再考虑按距离缩小阻断范围。
 
 ## 已知坑
 
