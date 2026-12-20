@@ -28,6 +28,8 @@ Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall
 
 ## 已完成
 
+**2026-12-20 R1–R2 修复复审（通过，留 2 条低风险说明）**。独立实跑：156 测试 OK、Golden 12/15/0/0、exit 0；三板 compare 1,355 行与 `docs/phase3_retest2.jsonl` hash 相同。R1：`_via_contacts` 改同网/异网两组，移动过孔扫全部走线、静止过孔扫随动线，新增 `_pour_regions`/`_pour_contact_risk` 保留挖空并按层检查通孔；我上轮的异网过孔反例现在 `skipped`。R2：`PadSpacingRule` 改用 `same_known_net`。说明：S1 任一 `geometry_suspect` 铺铜会让整板过孔内移跳过（四块真板 0 待核）；S2 via↔via 接触不在接触集合；S3 555 原生 DRC 3→0 为 GPT 侧声明，本轮未独立复跑。详见学习仓 `14-阶段三GPT修复复审-R1R2.md`。
+
 **2026-12-20 第 13 号 R1、R2 及铺铜漏检已修复**（0ba2341、8324ef4）。过孔内移预演和写后复检覆盖静止过孔、同层走线与填充铜区，损坏的边界或填充转待核。空白网络名不再豁免焊盘间距。555 临时副本上，异网过孔冲突在写前拦截。安全对照实际写入，EDA 4.1.128 原生 DRC 违规 3 → 0，源 PCB 字节未变。三板离线 1,355 条与基线一致。下方记录保留当时的复查结论。
 
 **2026-12-20 21:41 再次审查（无新提交）**。主仓 HEAD `a57ebea`、学习仓 `936d28a`，均与远端一致，无新代码；`py -3.12 run_tests.py` → 151 tests OK（Golden 12/15/0/0）、三板 compare 1,355 行 hash 不变。R1（`_follower_contacts` 的异网集合不含过孔/铺铜）与 R2（`manufacturing.py:175` PadSpacing 仍用旧网名判断）复跑仍在，待修。
