@@ -21,6 +21,8 @@ from zhuomo.models import (
     PadInfo,
     Point2D,
     SemanticContext,
+    has_net_name,
+    same_known_net,
     track_points,
 )
 from zhuomo.rules.base import BaseRule
@@ -151,13 +153,14 @@ class DanglingNetRule(BaseRule):
             tol = trk.width_mm / 2 + _CONNECT_TOL_MM
             corridor = LineString(track_points(trk)).buffer(tol)
             start_ok = end_ok = False
-            isolated = not trk.points_mm and bool(trk.net_name) and trk.layer_id in (1, 2)
+            named = has_net_name(trk.net_name)
+            isolated = not trk.points_mm and named and trk.layer_id in (1, 2)
             for i in index.query(corridor, predicate="intersects"):
                 layer, net, other_id, uncertain = objects[i]
                 if layer not in (trk.layer_id, 12) or other_id == trk.id:
                     continue
                 isolated = False
-                if uncertain or not net or net != trk.net_name:
+                if uncertain or not same_known_net(net, trk.net_name):
                     continue
                 start_ok |= shapes[i].distance(start) <= tol
                 end_ok |= shapes[i].distance(end) <= tol
@@ -172,7 +175,7 @@ class DanglingNetRule(BaseRule):
                         rule_id=self.rule_id,
                         category=self.category,
                         severity="warning",
-                        message=f"存在悬空走线 {trk.id}（网络: {trk.net_name or '未命名'}），至少一端未连接焊盘、过孔或其它走线",
+                        message=f"存在悬空走线 {trk.id}（网络: {trk.net_name if named else '未命名'}），至少一端未连接焊盘、过孔或其它走线",
                         coordinates_mm=dangling_pts,
                         element_ids=[trk.id],
                         fixable=isolated,

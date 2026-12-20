@@ -32,8 +32,10 @@ from zhuomo.models import (
     LogRecord,
     SemanticContext,
     SilkscreenInfo,
+    has_net_name,
     mil_to_mm,
     mm_to_mil,
+    same_known_net,
     track_points,
 )
 from zhuomo.rules.base import RuleEngine
@@ -55,12 +57,12 @@ def _via_contacts(snapshot: BoardSnapshot, moved: set[str], followed: set[str]) 
     contacts = set()
     changed_tracks = [t for t in snapshot.tracks if t.id in followed]
     for via in snapshot.vias:
-        if not via.net_name:
+        if not has_net_name(via.net_name):
             continue
         point = Point(via.x_mm, via.y_mm)
         candidates = snapshot.tracks if via.id in moved else changed_tracks
         for trk in candidates:
-            if trk.net_name != via.net_name:
+            if not same_known_net(trk.net_name, via.net_name):
                 continue
             if point.distance(LineString(track_points(trk))) <= (via.diameter_mm + trk.width_mm) / 2 + 1e-9:
                 contacts.add((via.id, trk.id, trk.layer_id))
@@ -79,14 +81,14 @@ def _follower_contacts(snapshot: BoardSnapshot, followed: set[str]):
             if other is track or other.layer_id != track.layer_id:
                 continue
             if line.distance(LineString(track_points(other))) <= radius + other.width_mm / 2:
-                contacts = same_net if track.net_name == other.net_name else other_net
+                contacts = same_net if same_known_net(track.net_name, other.net_name) else other_net
                 kind = "圆弧" if other.points_mm else "走线"
                 contacts.add((track.id, track.layer_id, kind, other.id))
         for pad in snapshot.pads:
             if pad.layer_id not in (track.layer_id, 12):
                 continue
             if line.distance(pad_to_geometry(pad)) <= radius:
-                contacts = same_net if track.net_name == pad.net_name else other_net
+                contacts = same_net if same_known_net(track.net_name, pad.net_name) else other_net
                 contacts.add((track.id, track.layer_id, "焊盘", pad.id))
     return same_net, other_net
 
@@ -529,7 +531,7 @@ class FixEngine:
             elif finding.rule_id == "ELEC_DANGLING_NET":
                 tid = str(finding.metadata.get("track_id") or "")
                 trk = next((t for t in snapshot.tracks if t.id == tid), None)
-                if trk is None or ("LINE", tid) not in active:
+                if trk is None or not has_net_name(trk.net_name) or ("LINE", tid) not in active:
                     continue
                 if active["LINE", tid].body.get("locked"):
                     operations.append(FixOperation(finding.rule_id, tid, "delete_dangling_track", {}, {},
@@ -736,6 +738,8 @@ class FixEngine:
         min_dist: float,
         margin: float,
     ) -> dict[str, Any]:
+        if not has_net_name(via.net_name):
+            return {"skipped": True, "reason": f"过孔 {via.id} 网络名未知，无法确认连接，已跳过内移"}
         cur_clearance = via_edge_clearance_mm(via, outline_geom)
         needed = (min_dist + margin) - cur_clearance
         if needed <= 0:
@@ -771,7 +775,7 @@ class FixEngine:
         via_rad = via.diameter_mm / 2.0
         for trk in snapshot.tracks:
             line = LineString(track_points(trk))
-            same_net = bool(via.net_name) and trk.net_name == via.net_name
+            same_net = same_known_net(via.net_name, trk.net_name)
             contact_distance = via_rad + trk.width_mm / 2
             old_distance = via_pt.distance(line)
             if not same_net:

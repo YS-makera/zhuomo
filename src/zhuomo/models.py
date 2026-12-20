@@ -12,6 +12,16 @@ MM_PER_MIL = 25.4 / 1000.0
 SCH_UNIT_TO_MM = 10.0 * MM_PER_MIL  # Schematic uses 10 mil units
 
 
+def has_net_name(name: str | None) -> bool:
+    """空串和纯空白都无法标识网络。"""
+    return isinstance(name, str) and bool(name.strip())
+
+
+def same_known_net(left: str | None, right: str | None) -> bool:
+    """仅判断有效性时忽略空白，网络标识仍按原值精确匹配。"""
+    return left == right and has_net_name(left)
+
+
 def mil_to_mm(value: float) -> float:
     """Convert PCB mil value to millimeters."""
     return float(value) * MM_PER_MIL

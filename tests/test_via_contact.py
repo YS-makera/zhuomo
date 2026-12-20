@@ -8,7 +8,7 @@ from unittest.mock import patch
 from tests.golden.generator import default_test_supply_client
 from tests.test_phase3_review_fixes import _write_project
 from zhuomo.eda.eprj3_parser import format_log_line, load_project_snapshot
-from zhuomo.fixer.engine import FixEngine
+from zhuomo.fixer.engine import FixEngine, _follower_contacts, _via_contacts
 from zhuomo.models import SemanticContext
 from zhuomo.rules.config import load_rules_config
 from zhuomo.rules.electrical import DanglingNetRule
@@ -35,25 +35,53 @@ class ViaContactTests(unittest.TestCase):
                 layerId=1, netName="N", width=4, startY=180, endY=220, **geometry)))
         return _write_project(str(self.root), records)
 
-    def branch_board(self, kind, layer=1, *, straight=False, net="N", offset=0):
+    def branch_board(self, kind, layer=1, *, straight=False, net="N", main_net="N", offset=0, branch_dy=-20):
         # y=8 + (140-60)/4=28 mil, so the branch touches the trace before the via moves.
         x = 200 if straight else 140
         y = (8 if straight else 28) + offset
         if kind == "PAD":
             branch = dict(x=x, y=y, width=8, height=8, shape="ROUND", padNumber="1")
         else:
-            branch = dict(startX=x, startY=y, endX=x, endY=y - 20, width=4)
+            branch = dict(startX=x, startY=y, endX=x, endY=y + branch_dy, width=4)
             if kind == "ARC":
                 branch.update(arcType="DOT", angle=45)
         return _write_project(str(self.root), [
             format_log_line("DOCHEAD", "", 1, dict(docType="PCB", uuid="pcb1")),
             format_log_line("POLY", "b", 2, dict(layerId=11, path=["R", 0, 400, 400, 400, 0, 0])),
-            format_log_line("VIA", "v", 3, dict(netName="N", centerX=60, centerY=8,
+            format_log_line("VIA", "v", 3, dict(netName=main_net, centerX=60, centerY=8,
                                                viaDiameter=12, holeDiameter=6)),
-            format_log_line("LINE", "long", 4, dict(layerId=1, netName="N", width=4,
+            format_log_line("LINE", "long", 4, dict(layerId=1, netName=main_net, width=4,
                                                     startX=60, startY=8, endX=340, endY=8 if straight else 78)),
             format_log_line(kind, "branch", 5, dict(layerId=layer, netName=net, **branch)),
         ])
+
+    def test_unknown_net_never_moves_via_or_deletes_branch(self):
+        for name in (" ", "", "\t\u3000"):
+            for anchored in (False, True):
+                with self.subTest(name=name, anchored=anchored):
+                    project = self.branch_board("LINE", main_net=name, net=name, offset=8, branch_dy=24)
+                    pcb = self.root / "pcb/PCB1.epcb2"
+                    if anchored:
+                        with pcb.open("a", encoding="utf8") as out:
+                            print(format_log_line("PAD", "anchor", 6, dict(
+                                layerId=1, netName=name, x=140, y=60, width=8, height=8, shape="ROUND")), file=out)
+                    original = pcb.read_bytes()
+                    report = self.fixer.run(project, apply=True)
+                    self.assertFalse(report.applied)
+                    self.assertEqual([(op.action, op.status) for op in report.operations],
+                                     [("move_via_inward", "skipped")])
+                    self.assertIn("网络名未知", report.operations[0].reason)
+                    self.assertEqual(pcb.read_bytes(), original)
+
+    def test_unconfirmed_contact_is_not_same_net(self):
+        for kind in ("LINE", "PAD"):
+            for name, other in [("", ""), (" ", " "), ("N", " N "), ("N", "N")]:
+                with self.subTest(kind=kind, name=name, other=other):
+                    snapshot = load_project_snapshot(self.branch_board(kind, net=other, main_net=name))
+                    same, foreign = _follower_contacts(snapshot, {"long"})
+                    known = name == other == "N"
+                    self.assertEqual((len(same), len(foreign)), (1, 0) if known else (0, 1))
+                    self.assertEqual(bool(_via_contacts(snapshot, {"v"}, set())), name == "N")
 
     def test_rotation_preserves_tee_arc_and_pad_contacts_or_skips(self):
         for kind, layer in [("LINE", 1), ("ARC", 1), ("PAD", 1), ("PAD", 12)]:
