@@ -150,11 +150,50 @@ def _pour_contact_risk(
     return ""
 
 
+def _via_pad_distance_mm(via_pt: Point, pad) -> float:
+    """过孔圆心到焊盘铜皮边界的距离；圆焊盘用解析圆避免多边形近似误差。"""
+    if pad.shape.upper() in ("ROUND", "CIRCLE") and abs(pad.width_mm - pad.height_mm) < 1e-4:
+        return math.hypot(via_pt.x - pad.x_mm, via_pt.y - pad.y_mm) - pad.width_mm / 2.0
+    return via_pt.distance(pad_to_geometry(pad))
+
+
+def _via_copper_contacts(snapshot: BoardSnapshot, moved: set[str]):
+    """被移过孔贯穿各铜层，记录其与其它过孔、焊盘的同网、未知网络和异网接触。"""
+    same_net, other_net, unknown_net = set(), set(), set()
+    moved_vias = [v for v in snapshot.vias if v.id in moved]
+    if not moved_vias:
+        return same_net, other_net, unknown_net
+    for via in moved_vias:
+        point = Point(via.x_mm, via.y_mm)
+        via_rad = via.diameter_mm / 2 + 1e-9
+        for other in snapshot.vias:
+            if other.id == via.id:
+                continue
+            if math.hypot(via.x_mm - other.x_mm, via.y_mm - other.y_mm) <= via_rad + other.diameter_mm / 2:
+                entry = (via.id, "过孔", other.id)
+                if same_known_net(via.net_name, other.net_name):
+                    same_net.add(entry)
+                else:
+                    other_net.add(entry)
+                    if not has_net_name(other.net_name):
+                        unknown_net.add(entry)
+        for pad in snapshot.pads:
+            if _via_pad_distance_mm(point, pad) <= via_rad:
+                entry = (via.id, "焊盘", pad.id)
+                if same_known_net(via.net_name, pad.net_name):
+                    same_net.add(entry)
+                else:
+                    other_net.add(entry)
+                    if not has_net_name(pad.net_name):
+                        unknown_net.add(entry)
+    return same_net, other_net, unknown_net
+
+
 def _move_contact_risk(
     before: BoardSnapshot, after: BoardSnapshot, moved: set[str], followed: set[str],
     regions: list[_PourRegion] | None = None,
 ) -> str:
-    """预览与写后使用同一接触判据。仅比较网络名无法识别随动线旋转导致的断路。"""
+    """预览与写后使用同一接触判据。仅比较网络名无法识别随动线旋转或过孔脱开导致的断路。"""
     prior, foreign = _via_contacts(before, moved, followed)
     current, new_foreign = _via_contacts(after, moved, followed)
     if new_foreign - foreign:
@@ -164,6 +203,17 @@ def _move_contact_risk(
     if lost:
         via_id, track_id, layer = min(lost)
         return f"过孔 {via_id} 与第 {layer} 层走线 {track_id} 失去接触"
+    prior_copper, foreign_copper, prior_unknown = _via_copper_contacts(before, moved)
+    current_copper, new_foreign_copper, current_unknown = _via_copper_contacts(after, moved)
+    if prior_copper - current_copper:
+        via_id, kind, obj = min(prior_copper - current_copper)
+        return f"过孔 {via_id} 与同网{kind} {obj} 失去接触"
+    if prior_unknown - current_unknown:
+        via_id, kind, obj = min(prior_unknown - current_unknown)
+        return f"过孔 {via_id} 原接触未知网络{kind} {obj}，无法确认移动后的连接"
+    if new_foreign_copper - foreign_copper:
+        via_id, kind, obj = min(new_foreign_copper - foreign_copper)
+        return f"过孔 {via_id} 新增与异网或未知网络{kind} {obj} 的接触"
     if followed:
         prior, foreign = _follower_contacts(before, followed)
         current, new_foreign = _follower_contacts(after, followed)

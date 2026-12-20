@@ -5,8 +5,8 @@
 > ⚠️ **开发中（Pre-alpha），功能未完成。当前版本仅供比赛评审查看进度，按现状下载安装可能得不到预期结果。**
 >
 > **已经能用**：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、Agent Skill（支持 `summary` + `--semantic` 零配置宿主 Agent 语义接入）、立创/嘉立创 SMT 实时查料（含 LCSC 详情兜底与自动熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
-> **实测进度**　[三块开源广场工程对照](#开源广场真实工程实测对照)已完成首轮并复核修复后复测（线宽基准 687 段，召回 37.7% → 96.2%）；整板误报独立复核和六家厂商 API 实测待补。
-> **原生 DRC** 需要嘉立创 EDA 专业版 4.1.93+ 的 `checkDetailed`。已在 4.1.128 的 555 临时副本上复核丝印、板框和回滚。
+> **实测进度**　[三块开源广场工程对照](#开源广场真实工程实测对照)已完成首轮、三轮几何修复复测及遗留项人工工程复核（线宽基准 687 段，召回 37.7% → 96.2%）；六家厂商 API 实测待补。
+> **原生 DRC** 需要嘉立创 EDA 专业版 4.1.93+ 的 `checkDetailed`。已在 4.1.128 的 555 临时副本上复核丝印、板框、过孔、孤立走线、料号补填和回滚。
 > 详细边界见下方「当前状态：Pre-alpha」；想先确认能跑通，按「3 分钟验证」三步走。
 
 面向 **嘉立创 EDA 专业版（`lceda-pro CLI` + `.eprj3` 工程格式）** 的投板前检查与安全局部自动修复命令行工具及 Agent Skill。
@@ -245,7 +245,7 @@ py -3.12 run_tests.py
 | 干净板基线测试（`clean_2layer` / `clean_4layer_12parts`） | 无缺陷的 2 层与 4 层合成 `.eprj3` 工程 | 12 条规则全部通过，`0` 误报 |
 | 阈值边界值测试（`0.29 / 0.30 / 0.31mm`） | 对 `MFG_VIA_TO_EDGE` 与 `MFG_PAD_SPACING` 分别注入 `0.29`、`0.30`、`0.31mm` 间距 | `0.29mm` 精确命中报错，`0.30mm` 与 `0.31mm` 均通过 |
 | 5 项自动修复与零差异校验（`test_apply_fixes_all_five_rules_with_zero_untouched_diff`） | 同时注入丝印冲突、过孔贴边、板框开口、缺立创编号、悬空走线并执行 `--apply` | 自动备份原工程，5 项全部修复且复检告警归零，非目标图元零差异校验通过，生成 `fix_log.json` |
-| 过孔连接保护（[回归用例](tests/test_via_contact.py)） | 圆弧或同网走线中段接触过孔，或直线端点跟随移动 | 只有唯一端点距过孔中心不超过 0.001 mm 的直线才可跟随。预演检查支线、焊盘、过孔和实心铺铜的同网断连，以及异网或未知网络接触。通孔检查各铜层，随动线只看所在层，填充保留挖空。可疑填充或可能碰到仅有边界的异网铺铜时跳过。写后重读发现风险则回滚 |
+| 过孔连接保护（[回归用例](tests/test_via_contact.py)） | 圆弧或同网走线中段接触过孔，或直线端点跟随移动 | 只有唯一端点距过孔中心不超过 0.001 mm 的直线才可跟随。预演检查支线、焊盘、过孔和实心铺铜的同网断连（含过孔自身与同网/未知网络过孔、焊盘的原有接触），以及异网或未知网络接触。通孔检查各铜层，随动线只看所在层，填充保留挖空。可疑填充或可能碰到仅有边界的异网铺铜时跳过。写后重读发现风险则回滚 |
 | 阻塞跳过与 DRC 恶化回滚（`test_blocked_via_is_skipped_without_rerouting` / `test_drc_regression_triggers_verbatim_rollback`） | 过孔内移路径被无关走线阻挡；以及人为制造复跑 DRC 报错增加 | 阻塞过孔标记 `skipped` 并给出人工指引（不强行重布线）；DRC 恶化时恢复目标 PCB，`.epcb2` 与修改前逐字节一致 |
 
 ## 目标验收表
@@ -254,10 +254,10 @@ py -3.12 run_tests.py
 | --- | --- | --- |
 | 12 条投板前检查规则（制造 4 + 供应链 4 + 电气 4） | 已完成初版（合成集 100% 检出）；真实 EDA 4.1.78 工程的 `.epcb2` 字段差异已修（`centerX/centerY`、`defaultPad`、`num`、`viaDiameter`、`STRING`、`LAYER_PHYS` 数组 id、多 PCB 选择），待更大真实板验证 | `py -3.12 run_tests.py`（[rules/](src/zhuomo/rules)） |
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
-| 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板覆盖五类。555 临时副本给 C1 注入丝印冲突，修复后 1 → 0，原生 DRC 前后均为 0。板框缺口已实测。过孔、料号和孤立走线待实板验证 | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
+| 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板与 555 临时副本（EDA 4.1.128 原生 DRC）均已覆盖全部 5 类：丝印（1→0，DRC 0→0）、板框（0.508 mm POLY 补齐，DRC 0→0）、过孔（S2 同网过孔/焊盘断连拦截 + 安全对照 1→0，DRC 0→0）、孤立走线（1→0，DRC 0→0 + 异常回滚）、料号补填（未确认退让 + `R1=C23186` 1→0，无新增 DRC） | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（156 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
-| 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 已完成首轮并复核修复后复测；误报仅按指定网络线宽基准统计 | `zhuomo check <proj> [--static-only]` |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（159 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 已完成首轮、三轮几何复测及遗留项人工工程复核；误报仅按指定网络线宽基准统计 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 待配置 API Key 后实测 | `zhuomo providers --verify <proj>` |
 
 ## 多模型厂商实测记录（待实测填充）

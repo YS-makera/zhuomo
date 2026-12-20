@@ -8,7 +8,7 @@ from unittest.mock import patch
 from tests.golden.generator import default_test_supply_client
 from tests.test_phase3_review_fixes import _write_project
 from zhuomo.eda.eprj3_parser import format_log_line, load_project_snapshot
-from zhuomo.fixer.engine import FixEngine, _follower_contacts, _via_contacts
+from zhuomo.fixer.engine import FixEngine, _follower_contacts, _via_contacts, _via_copper_contacts
 from zhuomo.models import SemanticContext
 from zhuomo.rules.config import load_rules_config
 from zhuomo.rules.electrical import DanglingNetRule
@@ -306,3 +306,108 @@ class ViaContactTests(unittest.TestCase):
         self.assertTrue(report.rolled_back)
         self.assertIn("接触", report.rollback_reason)
         self.assertEqual(pcb.read_bytes(), original)
+
+    def via_neighbor_board(
+        self, kind, *, net="N", wx=76.5, wy=6.5, layer=1, shape="ROUND",
+        with_v_track=True, with_w_track=True,
+    ):
+        records = [
+            format_log_line("DOCHEAD", "", 1, dict(docType="PCB", uuid="pcb1")),
+            format_log_line("POLY", "b", 2, dict(layerId=11, path=["R", 0, 400, 400, 400, 0, 0])),
+            format_log_line("VIA", "v", 3, dict(netName="N", centerX=60, centerY=12.5,
+                                               viaDiameter=24, holeDiameter=12)),
+        ]
+        if with_v_track:
+            records.append(format_log_line("LINE", "l1", 4, dict(
+                layerId=1, netName="N", width=4, startX=60, startY=12.5, endX=60, endY=180)))
+        if kind == "VIA":
+            records.append(format_log_line("VIA", "w", 5, dict(
+                netName=net, centerX=wx, centerY=wy, viaDiameter=12, holeDiameter=6)))
+        else:
+            records.append(format_log_line("PAD", "w", 5, dict(
+                layerId=layer, netName=net, x=wx, y=wy, width=12, height=12, shape=shape, padNumber="1")))
+        if with_w_track:
+            w_track_layer = 1 if kind == "VIA" or layer == 12 else layer
+            records.append(format_log_line("LINE", "l2", 6, dict(
+                layerId=w_track_layer, netName=net, width=4, startX=wx, startY=wy, endX=230, endY=wy)))
+        return _write_project(str(self.root), records)
+
+    def test_via_touching_same_or_unknown_via_or_pad_is_skipped(self):
+        cases = [
+            ("VIA", dict(net="N"), "同网过孔 w"),
+            ("PAD", dict(net="N", layer=1, shape="ROUND"), "同网焊盘 w"),
+            ("PAD", dict(net="N", layer=2, shape="ROUND"), "同网焊盘 w"),
+            ("PAD", dict(net="N", layer=12, shape="RECT", wx=77.5, wy=5.5), "同网焊盘 w"),
+            ("VIA", dict(net=""), "未知网络过孔 w"),
+            ("PAD", dict(net=" ", layer=1, shape="ROUND"), "未知网络焊盘 w"),
+        ]
+        for kind, opts, expected in cases:
+            with self.subTest(kind=kind, opts=opts):
+                project = self.via_neighbor_board(kind, **opts)
+                pcb = self.root / "pcb/PCB1.epcb2"
+                original = pcb.read_bytes()
+                for apply in (False, True):
+                    for rules in (None, {"MFG_VIA_TO_EDGE"}):
+                        report = self.fixer.run(project, apply=apply, only_rules=rules)
+                        moves = [op for op in report.operations if op.action == "move_via_inward"]
+                        self.assertTrue(moves and all(op.status == "skipped" for op in moves))
+                        v_op = next(op for op in moves if op.element_id == "v")
+                        self.assertIn(expected, v_op.reason)
+                        self.assertFalse(report.applied)
+                        self.assertEqual(pcb.read_bytes(), original)
+
+    def test_non_touching_same_net_via_or_pad_allows_move(self):
+        for kind in ("VIA", "PAD"):
+            with self.subTest(kind=kind):
+                project = self.via_neighbor_board(kind, wx=95, wy=6.5)
+                report = self.fixer.run(project, apply=True, only_rules={"MFG_VIA_TO_EDGE"})
+                self.assertTrue(report.applied, report.operations)
+
+    def test_via_copper_contact_loss_and_foreign_collision_roll_back(self):
+        # 1) 写后若丢失原有同网过孔或焊盘接触（模拟预演被绕过），写后复检须拦截并逐字节回滚
+        for kind, expected in [("VIA", "同网过孔 w"), ("PAD", "同网焊盘 w")]:
+            with self.subTest(mode="loss", kind=kind):
+                project = self.via_neighbor_board(kind, net="N")
+                pcb = self.root / "pcb/PCB1.epcb2"
+                original = pcb.read_bytes()
+                snap = load_project_snapshot(project)
+                same, foreign, unknown = _via_copper_contacts(snap, {"v"})
+                self.assertEqual((len(same), len(foreign), len(unknown)), (1, 0, 0))
+                def fake_plan(via, *args, **kwargs):
+                    if via.id != "v":
+                        return {"skipped": True, "reason": "skip other"}
+                    return {
+                        "skipped": False,
+                        "new_xy_mm": (60 * 0.0254, 26.5 * 0.0254),
+                        "attached_tracks": [("l1", "start")],
+                        "candidate": snap,
+                    }
+                with patch.object(FixEngine, "_plan_via_inward_move", side_effect=fake_plan):
+                    report = self.fixer.run(project, apply=True, only_rules={"MFG_VIA_TO_EDGE"})
+                self.assertTrue(report.rolled_back, report.operations)
+                self.assertIn(expected, report.rollback_reason)
+                self.assertEqual(pcb.read_bytes(), original)
+
+        # 2) 写后若损坏坐标把过孔移到异网或未知网络过孔/焊盘上，须回滚
+        for kind, net, expected in [
+            ("VIA", "M", "过孔 w"),
+            ("PAD", "M", "焊盘 w"),
+            ("PAD", " ", "焊盘 w"),
+        ]:
+            with self.subTest(mode="foreign", kind=kind, net=net):
+                project = self.via_neighbor_board(
+                    kind, net=net, wx=150, wy=150, with_v_track=False, with_w_track=False,
+                )
+                pcb = self.root / "pcb/PCB1.epcb2"
+                original = pcb.read_bytes()
+
+                def corrupt_via(rec_type, rid, ticket, body):
+                    if rec_type == "VIA" and rid == "v":
+                        body = dict(body, centerX=150, centerY=150)
+                    return format_log_line(rec_type, rid, ticket, body)
+
+                with patch("zhuomo.fixer.engine.format_log_line", side_effect=corrupt_via):
+                    report = self.fixer.run(project, apply=True, only_rules={"MFG_VIA_TO_EDGE"})
+                self.assertTrue(report.rolled_back, report.operations)
+                self.assertIn(expected, report.rollback_reason)
+                self.assertEqual(pcb.read_bytes(), original)
