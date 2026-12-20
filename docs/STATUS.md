@@ -28,6 +28,8 @@ Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall
 
 ## 已完成
 
+**2026-12-20 21:41 再次审查（无新提交）**。主仓 HEAD `a57ebea`、学习仓 `936d28a`，均与远端一致，无新代码；`py -3.12 run_tests.py` → 151 tests OK（Golden 12/15/0/0）、三板 compare 1,355 行 hash 不变。R1（`_follower_contacts` 的异网集合不含过孔/铺铜）与 R2（`manufacturing.py:175` PadSpacing 仍用旧网名判断）复跑仍在，待修。
+
 **2026-12-20 N1–N3 修复复审（通过，留 2 观察）**。独立复跑：151 测试 OK、Golden 12/15/0/0、exit 0；重跑三板 compare 的 1,355 行 JSONL 与 `docs/phase3_retest2.jsonl` sha256 相同。N1 的 `has_net_name`/`same_known_net` 已用于 via/随动线接触、过孔内移、孤立线删除、悬空规则；N2 改 `depends_on_outline` 规则声明；N3 开口文案注明可能缺段；O1–O3 修复仍在。观察：R1 `_follower_contacts` 的异网接触集合不含过孔（合成板实跑：旋转随动线 0.323→0.178mm 新碰异网过孔，apply 未回滚）；R2 `PadSpacingRule` 仍以真值判同网（纯空白网络名会被当同网）。详见学习仓 `13-阶段三GPT修复复审-N1N3.md`。
 
 - 第 12 号复审 N1–N3 已修复（246c2c1、0119f5a）。未知网络禁止过孔内移和自动删线。板框不完整时，依赖板框的规则只提示待核，开口告警提示可能缺段。三板离线 1,355 条记录与基线逐条一致，合成板仅跑内置复检，原生 DRC 待验证。
