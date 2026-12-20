@@ -120,99 +120,78 @@ def _circle_points(cx: float, cy: float, r: float) -> list[tuple[float, float]]:
     return pts
 
 
-def _parse_one_path(tokens: list[Any], arc_scale: float = 1.0) -> list[list[tuple[float, float]]]:
-    """Parse one EasyEDA polygon source array (raw units, y-up) into subpaths of points.
-
-    *arc_scale* 用于记录类型自身的角度单位差异：`LAYER_FILL` 的 ARC 角度是 0.1°（如 1800 = 180°），
-    其余记录（POLY/POUR/POURED）角度为度。截断的参数会被忽略而不是抛 IndexError。
-    """
-    if not isinstance(tokens, list) or not tokens:
-        return []
-    if isinstance(tokens[0], str) and tokens[0].upper() == "R" and len(tokens) >= 5:
-        vals = [float(v) for v in tokens[1:]]
-        x, y, w, h = vals[0], vals[1], vals[2], vals[3]
-        rot = vals[4] if len(vals) > 4 else 0.0
-        rnd = vals[5] if len(vals) > 5 else 0.0
-        return [_rect_points(x, y, w, h, rot, rnd)]
-    if isinstance(tokens[0], str) and tokens[0].upper() == "CIRCLE" and len(tokens) >= 4:
-        cx, cy, r = (float(v) for v in tokens[1:4])
-        return [_circle_points(cx, cy, r)]
-
+def _parse_one_path(
+    tokens: list[Any], arc_scale: float = 1.0, *, strict: bool = False,
+) -> list[list[tuple[float, float]]]:
+    """解析单条路径。工程读取时拒绝残缺路径，诊断调用可查看有效前缀。"""
     pts: list[tuple[float, float]] = []
-    cur: tuple[float, float] | None = None
-    i, n = 0, len(tokens)
-    while i < n:
-        t = tokens[i]
-        if isinstance(t, str):
-            up = t.upper()
-            if up in ("ARC", "CARC"):
-                if i + 3 >= n:
-                    break  # 参数不全（如 [0,0,"ARC",90,1]），丢弃该指令
-                angle = float(tokens[i + 1]) * arc_scale
-                ex, ey = float(tokens[i + 2]), float(tokens[i + 3])
-                if cur is not None:
-                    if up == "ARC":
-                        pts.extend(_sample_arc(cur, (ex, ey), angle))
-                    else:
-                        # 中心圆弧：把当前点当作圆心、按半径到 end 的起点无法还原时按直线回退
-                        pts.append((ex, ey))
+    if not tokens:
+        return []
+
+    def numbers(start: int, count: int) -> list[float]:
+        values = tokens[start:start + count]
+        if len(values) != count or any(type(v) not in (int, float) or not math.isfinite(v) for v in values):
+            raise ValueError("缺少有效坐标或角度")
+        return [float(v) for v in values]
+
+    try:
+        first = str(tokens[0]).upper()
+        if first == "R":
+            x, y, w, h = numbers(1, 4)
+            rot = numbers(5, 1)[0] if len(tokens) > 5 else 0.0
+            radius = numbers(6, 1)[0] if len(tokens) > 6 else 0.0
+            return [_rect_points(x, y, w, h, rot, radius)]
+        if first == "CIRCLE":
+            return [_circle_points(*numbers(1, 3))]
+
+        pts.append(tuple(numbers(0, 2)))
+        i = 2
+        while i < len(tokens):
+            cmd = tokens[i]
+            if isinstance(cmd, str):
+                cmd = cmd.upper()
+                i += 1
+            else:
+                cmd = "L"
+            if cmd == "L":
+                pts.append(tuple(numbers(i, 2)))
+                i += 2
+            elif cmd in ("ARC", "CARC"):
+                angle, x, y = numbers(i, 3)
+                if cmd == "ARC":
+                    pts.extend(_sample_arc(pts[-1], (x, y), angle * arc_scale))
                 else:
-                    pts.append((ex, ey))
-                cur = (ex, ey)
-                i += 4
-                continue
-            if up == "C":
-                j = i + 1
-                nums: list[float] = []
-                while j < n and not isinstance(tokens[j], str):
-                    nums.append(float(tokens[j]))
-                    j += 1
-                if cur is not None and len(nums) >= 6:
-                    k = 0
-                    while k + 5 < len(nums):
-                        p1 = (nums[k], nums[k + 1])
-                        p2 = (nums[k + 2], nums[k + 3])
-                        p3 = (nums[k + 4], nums[k + 5])
-                        pts.extend(_sample_cubic(cur, p1, p2, p3))
-                        cur = p3
-                        k += 6
-                elif cur is not None and nums:
-                    cur = (nums[-2], nums[-1]) if len(nums) >= 2 else cur
-                i = j
-                continue
-            i += 1
-            continue
-        if cur is not None or pts:
-            if i + 1 >= n:
-                break
-            x, y = float(tokens[i]), float(tokens[i + 1])
-            pts.append((x, y))
-            cur = (x, y)
-            i += 2
-        else:
-            if i + 1 >= n:
-                break
-            x, y = float(tokens[i]), float(tokens[i + 1])
-            pts.append((x, y))
-            cur = (x, y)
-            i += 2
+                    # 仅有终点时保持原来的 CARC 弦线近似。
+                    pts.append((x, y))
+                i += 3
+            elif cmd == "C":
+                while True:
+                    x1, y1, x2, y2, x3, y3 = numbers(i, 6)
+                    pts.extend(_sample_cubic(pts[-1], (x1, y1), (x2, y2), (x3, y3)))
+                    i += 6
+                    if i >= len(tokens) or isinstance(tokens[i], str):
+                        break
+            else:
+                raise ValueError(f"未知路径指令 {cmd}")
+    except (ValueError, OverflowError):
+        if strict:
+            raise
     return [pts] if pts else []
 
 
-def _parse_poly_paths(path_data: Any, unit_mm: float = 0.0254, arc_scale: float = 1.0) -> list[list[tuple[float, float]]]:
-    """Parse an EasyEDA polygon source array (possibly nested) into subpath point lists in mm.
-
-    Supports `L` polylines, `ARC`/`CARC`, cubic bezier `C`, `R` rectangles (with rotation
-    and corner radius) and `CIRCLE`. Subpath boundaries are preserved instead of flattening.
-    """
+def _parse_poly_paths(path_data: Any, unit_mm: float = 0.0254, arc_scale: float = 1.0,
+                      *, strict: bool = False) -> list[list[tuple[float, float]]]:
+    """保留子路径边界。LAYER_FILL 圆弧单位为 0.1 度，其余路径为度。"""
     if not isinstance(path_data, list) or not path_data:
+        if strict:
+            raise ValueError("路径为空或格式无效")
         return []
     if all(isinstance(item, list) for item in path_data):
         out: list[list[tuple[float, float]]] = []
         for sub in path_data:
-            out.extend(_parse_poly_paths(sub, unit_mm, arc_scale))
+            out.extend(_parse_poly_paths(sub, unit_mm, arc_scale, strict=strict))
         return out
-    raw = _parse_one_path(path_data, arc_scale)
+    raw = _parse_one_path(path_data, arc_scale, strict=strict)
     return [[(x * unit_mm, y * unit_mm) for x, y in sub] for sub in raw if sub]
 
 
@@ -509,6 +488,18 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
         )):
             snapshot.outline_write_block = "复杂板框路径需要编辑器复核"
 
+    def read_paths(path, label, *, min_points=2, unit_mm=0.0254, arc_scale=1.0):
+        try:
+            parts = _parse_poly_paths(path, unit_mm, arc_scale, strict=True)
+            if any(len(part) < min_points for part in parts):
+                raise ValueError("路径顶点不足")
+            return parts
+        except (ValueError, OverflowError) as exc:
+            snapshot.parse_notes.append(f"{label} 路径待核（{exc}），已跳过不完整几何")
+            return []
+
+    suspect_pours: set[str] = set()
+    incomplete_outline = False
     # 真实填充铜皮（POURED）：id 形如 ["POURED","e693"]，指向对应 POUR 记录；坐标单位 10 mil。
     # 只取实心填充（fill=true）；fill=false 的描边不算铜皮。每个填充对象的 path 内可能
     # 有外环 + 多个反向内环（挖空），组内按偶奇规则处理，保留环分组。
@@ -530,15 +521,16 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             for fill in fills:
                 if not isinstance(fill, dict) or not fill.get("fill"):
                     continue
-                rings = [sub for sub in _parse_poly_paths(fill.get("path"), unit_mm=POUR_FILL_UNIT_MM)
-                         if len(sub) >= 3]
-                if rings:
-                    shapes.append(rings)
+                rings = read_paths(fill.get("path"), f"POURED {pour_id}", min_points=3, unit_mm=POUR_FILL_UNIT_MM)
+                if not rings:
+                    suspect_pours.add(pour_id)
+                    break
+                shapes.append(rings)
         if shapes:
             poured_fills[pour_id] = shapes
 
     copper_layers: set[int] = set()
-    copper_phys: list[tuple[int, int]] = []  # (zIndex, layerId)
+    copper_phys: list[tuple[float, int]] = []  # (zIndex, layerId)
     nets: set[str] = set()
     pad_nets: dict[tuple[str, str], str] = {}
     pad_nets_by_local: dict[tuple[str, str], str] = {}
@@ -566,8 +558,8 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             if lid_int in (1, 2) or 15 <= lid_int <= 46:
                 copper_layers.add(lid_int)
                 z = body.get("zIndex")
-                if isinstance(z, (int, float)):
-                    copper_phys.append((int(z), lid_int))
+                if type(z) in (int, float) and math.isfinite(z):
+                    copper_phys.append((z, lid_int))
         elif rtype == "NET":
             net_name = str(body.get("name", ""))
             if not net_name and rid.startswith("["):
@@ -602,8 +594,16 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
 
     if copper_layers:
         snapshot.layer_count = len(copper_layers)
-    if copper_phys:
-        snapshot.copper_stack = [layer for _, layer in sorted(copper_phys)]
+    if copper_layers == {1, 2}:
+        snapshot.copper_stack = [1, 2]
+    elif copper_layers:
+        ordered = [layer for _, layer in sorted(copper_phys)]
+        unique_order = len({z for z, _ in copper_phys}) == len(ordered)
+        if (unique_order and len(ordered) == len(copper_layers) and set(ordered) == copper_layers
+                and {ordered[0], ordered[-1]} == {1, 2}):
+            snapshot.copper_stack = ordered
+        else:
+            snapshot.parse_notes.append("铜层顺序不完整或重复，无法确定相邻参考层，请核对叠层")
 
     comp_map: dict[str, ComponentInfo] = {}
     for (rtype, rid), rec in active.items():
@@ -820,7 +820,10 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                 )
         elif rtype in ("POLY", "POUR"):
             layer_id = int(b.get("layerId", 1))
-            subpaths = _parse_poly_paths(b.get("path"))
+            subpaths = read_paths(b.get("path"), f"{rtype} {rid}")
+            if not subpaths and layer_id in outline_ids:
+                incomplete_outline = True
+                snapshot.outline_write_block = "板框路径不完整，请在编辑器复核"
             pts = subpaths[0] if subpaths else []
             if layer_id in outline_ids and pts:
                 for sub in subpaths:
@@ -844,6 +847,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                         layer_id=layer_id,
                         points_mm=pts,
                         fill_shapes_mm=poured_fills.get(rid, []),
+                        geometry_suspect=rid in suspect_pours,
                     )
                 )
         elif rtype == "ARC":
@@ -909,14 +913,17 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                 except (json.JSONDecodeError, TypeError, ValueError):
                     layer_id = 0
             by_net: dict[str, list[list[list[tuple[float, float]]]]] = {}
+            suspect_nets: set[str] = set()
             for fill in b.get("fill") or []:
                 if not isinstance(fill, dict):
                     continue
                 net = str(fill.get("netName") or "")
-                rings = [sub for sub in _parse_poly_paths(fill.get("path"), arc_scale=0.1)
-                         if len(sub) >= 3]
+                rings = read_paths(fill.get("path"), f"{rid} {net}", min_points=3, arc_scale=0.1)
                 if rings:
                     by_net.setdefault(net, []).append(rings)
+                else:
+                    suspect_nets.add(net)
+                    by_net.setdefault(net, [])
             for net, shapes in by_net.items():
                 if net:
                     nets.add(net)
@@ -926,10 +933,15 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                             id=rid,
                             net_name=net,
                             layer_id=layer_id,
-                            points_mm=shapes[0][0],
+                            points_mm=shapes[0][0] if shapes else [],
                             fill_shapes_mm=shapes,
+                            geometry_suspect=net in suspect_nets,
                         )
                     )
+
+    if incomplete_outline:
+        # 禁止基于残缺板框生成补线或过孔内移方案。
+        snapshot.outlines.clear()
 
     # 填充几何的板框范围检查：超出板框（含 1mm 余量）或面积离谱时标记待核，
     # 避免单位/角度读错后被规则当成有效参考地。

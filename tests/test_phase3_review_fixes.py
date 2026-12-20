@@ -37,6 +37,31 @@ class RobustPathTests(unittest.TestCase):
         self.assertEqual(_parse_poly_paths([0, 0, "ARC", 90, 1]), [[(0.0, 0.0)]])
         self.assertEqual(_parse_poly_paths([0, 0, "L", 2]), [[(0.0, 0.0)]])
 
+    def test_missing_argument_before_command_is_reported_without_partial_outline(self):
+        for path in ([0, 0, "ARC", 90, 1, "L", 2, 3], [0, 0, "L", 1, "ARC", 90, 2, 3],
+                     [0, 0, "L", 10, 10, "ARC", 90, 1], ["R", 0, None, 3, 4]):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as tmp:
+                records = [
+                    format_log_line("DOCHEAD", "", 1, {"docType": "PCB", "uuid": "pcb1"}),
+                    format_log_line("POLY", "bad", 2, {"layerId": 11, "path": path}),
+                ]
+                snap = load_project_snapshot(_write_project(tmp, records))
+                self.assertFalse(snap.outlines)
+                self.assertTrue(snap.outline_write_block)
+                self.assertTrue(any("bad" in item for item in snap.parse_notes))
+
+    def test_broken_hole_cannot_turn_into_solid_ground(self):
+        records = [
+            format_log_line("DOCHEAD", "", 1, {"docType": "PCB", "uuid": "pcb1"}),
+            format_log_line("POUR", "p", 2, dict(layerId=2, netName="GND", path=["R", 0, 100, 100, 100])),
+            format_log_line("POURED", '["POURED","p"]', 3, {
+                "pourFill": [{"fill": True, "path": [["R", 0, 10, 10, 10], [2, 3, "L", 2]]}]}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            snap = load_project_snapshot(_write_project(tmp, records))
+        self.assertTrue(snap.parse_notes)
+        self.assertTrue(snap.pours[0].geometry_suspect)
+
     def test_standalone_arc_becomes_polyline_track(self) -> None:
         records = [
             format_log_line("DOCHEAD", "", 1, {"docType": "PCB", "uuid": "pcb1"}),
@@ -134,6 +159,44 @@ class AdjacentReferenceLayerTests(unittest.TestCase):
                                      end_x_mm=1.0, end_y_mm=0.5, width_mm=0.2,
                                      layer_id=1, net_name="CLK"))
         return snap
+
+    def test_incomplete_stack_cannot_clear_reference_from_far_layer(self):
+        for stack in ([], [1, 2], [1, 15, 15, 2], [1, 16, 2]):
+            with self.subTest(stack=stack):
+                snap = self._snap()
+                snap.copper_stack = stack
+                snap.pours = [
+                    CopperPourInfo("near", "GND", 15, [(0, 0), (.4, 0), (.4, 1), (0, 1)]),
+                    CopperPourInfo("far", "GND", 2, [(0, 0), (2, 0), (2, 1), (0, 1)]),
+                ]
+                findings = self.rule.check(snap, self.cfg, self.sem)
+                self.assertEqual(len(findings), 1)
+                self.assertTrue(findings[0].metadata["pending"])
+                self.assertNotIn("coverage", findings[0].metadata)
+
+    def test_inner_copper_with_only_outer_stack_is_pending(self):
+        snap = self._snap()
+        snap.copper_stack = [1, 2]
+        snap.layer_count = 2
+        snap.pours = [
+            CopperPourInfo("inner", "GND", 15, [(0, 0), (.4, 0), (.4, 1), (0, 1)]),
+            CopperPourInfo("far", "GND", 2, [(0, 0), (2, 0), (2, 1), (0, 1)]),
+        ]
+        findings = self.rule.check(snap, self.cfg, self.sem)
+        self.assertEqual(len(findings), 1)
+        self.assertTrue(findings[0].metadata["pending"])
+
+    def test_duplicate_or_missing_physical_order_is_reported(self):
+        for positions in ([0, 1, 1, 3], [0, None, 2, 3]):
+            records = [format_log_line("DOCHEAD", "", 1, {"docType": "PCB", "uuid": "pcb1"})]
+            for lid, z in zip([1, 15, 16, 2], positions):
+                records.append(format_log_line("LAYER_PHYS", f"layer{lid}", lid + 2,
+                                               dict(layerId=lid, zIndex=z)))
+            with tempfile.TemporaryDirectory() as tmp:
+                snap = load_project_snapshot(_write_project(tmp, records))
+            self.assertEqual(snap.layer_count, 4)
+            self.assertFalse(snap.copper_stack)
+            self.assertTrue(snap.parse_notes)
 
     def test_far_layer_complete_does_not_mask_adjacent_slot(self) -> None:
         snap = self._snap()

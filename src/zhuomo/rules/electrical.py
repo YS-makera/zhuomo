@@ -231,7 +231,18 @@ class CriticalRefGndRule(BaseRule):
                 unparsed_gnd_layers.add(layer)
 
         layer_unions = {layer: unary_union(polys) for layer, polys in gnd_polys_by_layer.items()}
-        stack = list(getattr(snapshot, "copper_stack", None) or [])
+        stack = snapshot.copper_stack
+        # 双层旧工程可直接推定对面铜层。多层板不能用远层并集替代未知邻层。
+        if not stack and snapshot.layer_count == 2:
+            stack = [1, 2]
+        observed_inner = {
+            obj.layer_id for group in (snapshot.pours, snapshot.tracks) for obj in group
+            if 15 <= obj.layer_id <= 46
+        }
+        valid_stack = (
+            len(stack) >= 2 and len(stack) == len(set(stack)) == snapshot.layer_count
+            and {stack[0], stack[-1]} == {1, 2} and observed_inner.issubset(stack)
+        )
 
         findings: list[Finding] = []
         for trk in snapshot.tracks:
@@ -242,17 +253,20 @@ class CriticalRefGndRule(BaseRule):
             if line.length <= 1e-4:
                 continue
             mid_x, mid_y = _track_midpoint(trk)
-            if stack and trk.layer_id in stack:
-                # 按物理叠层只取相邻铜层；邻层开槽、远层完整时仍要识别缺口。
-                neighbors = _adjacent_layers(stack, trk.layer_id)
-                ref_layers = [layer for layer in neighbors if layer in layer_unions]
-                pending_neighbors = [layer for layer in neighbors
-                                     if layer in suspect_layers or layer in unparsed_gnd_layers]
-            else:
-                # 无叠层信息（合成板或旧文件）仍沿用「所有异层 GND」的保守算法
-                neighbors = []
-                ref_layers = [layer for layer in layer_unions if layer != trk.layer_id]
-                pending_neighbors = []
+            if not valid_stack or trk.layer_id not in stack:
+                findings.append(Finding(
+                    rule_id=self.rule_id, category=self.category, severity="warning",
+                    message=f"关键信号 {net} 走线 {trk.id} 的相邻参考层待核，铜层顺序信息不足",
+                    coordinates_mm=[Point2D(mid_x, mid_y)], element_ids=[trk.id], fixable=False,
+                    suggestion="请在编辑器中核对物理叠层和邻层 GND 覆盖",
+                    metadata={"net": net, "pending": True, "neighbor_layers": [],
+                              "source": semantic.source if use_model else "static"},
+                ))
+                continue
+            neighbors = _adjacent_layers(stack, trk.layer_id)
+            ref_layers = [layer for layer in neighbors if layer in layer_unions]
+            pending_neighbors = [layer for layer in neighbors
+                                 if layer in suspect_layers or layer in unparsed_gnd_layers]
 
             if not ref_layers:
                 if snapshot.pours or snapshot.layer_count >= 4:
