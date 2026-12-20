@@ -86,7 +86,7 @@ AI 提供关键网络、去耦配对与线宽建议，Python 做几何比较、�
 
 在 555 临时副本上，3、1、4 mil 三种间距均产生 13 条原生违规。对同一对过孔，3 → 1 mil 被拦截，3 → 4 mil 可保留改善。4 mil 仍低于要求的 5.9843 mil，须继续处理。
 
-非目标记录按文档段、图元类型、ID 联合校验。目标 PCB 文档段不在文件末尾时拒绝追加。板框优先读工程声明的 `OUTLINE` 层，无图层表的旧工程沿用层号 11。图层冲突、锁定或复杂板框会跳过补线。直线缺口用 `POLY` 连接，实测编辑器未显示旧版写入的独立 `LINE`，仅凭 DRC 通过无法证明板框闭合。
+非目标记录按文档段、图元类型、ID 联合校验。目标 PCB 文档段不在文件末尾时拒绝追加。板框优先读工程声明的 `OUTLINE` 层，无图层表的旧工程沿用层号 11。图层冲突、锁定或复杂板框会跳过补线。部分板框路径解析失败时，保留可读段供检查，相关告警标为待核，并暂停补线、过孔内移和丝印移动。直线缺口用 `POLY` 连接，实测编辑器未显示旧版写入的独立 `LINE`，仅凭 DRC 通过无法证明板框闭合。
 
 ## 环境要求与安装（Windows）
 
@@ -245,7 +245,7 @@ py -3.12 run_tests.py
 | 干净板基线测试（`clean_2layer` / `clean_4layer_12parts`） | 无缺陷的 2 层与 4 层合成 `.eprj3` 工程 | 12 条规则全部通过，`0` 误报 |
 | 阈值边界值测试（`0.29 / 0.30 / 0.31mm`） | 对 `MFG_VIA_TO_EDGE` 与 `MFG_PAD_SPACING` 分别注入 `0.29`、`0.30`、`0.31mm` 间距 | `0.29mm` 精确命中报错，`0.30mm` 与 `0.31mm` 均通过 |
 | 5 项自动修复与零差异校验（`test_apply_fixes_all_five_rules_with_zero_untouched_diff`） | 同时注入丝印冲突、过孔贴边、板框开口、缺立创编号、悬空走线并执行 `--apply` | 自动备份原工程，5 项全部修复且复检告警归零，非目标图元零差异校验通过，生成 `fix_log.json` |
-| 过孔连接保护（[回归用例](tests/test_via_contact.py)） | 圆弧或同网走线中段接触过孔，或直线端点跟随移动 | 仅允许唯一对准过孔中心的直线端点跟随。写后重读，移动过孔或随动线与过孔的原有同网接触丢失时回滚 |
+| 过孔连接保护（[回归用例](tests/test_via_contact.py)） | 圆弧或同网走线中段接触过孔，或直线端点跟随移动 | 只有唯一端点距过孔中心不超过 0.001 mm 的直线才可跟随。预演若发现支线、焊盘或过孔断连，或随动线新增异网走线、焊盘接触，则跳过。写后重读发现这些变化时回滚 |
 | 阻塞跳过与 DRC 恶化回滚（`test_blocked_via_is_skipped_without_rerouting` / `test_drc_regression_triggers_verbatim_rollback`） | 过孔内移路径被无关走线阻挡；以及人为制造复跑 DRC 报错增加 | 阻塞过孔标记 `skipped` 并给出人工指引（不强行重布线）；DRC 恶化时恢复目标 PCB，`.epcb2` 与修改前逐字节一致 |
 
 ## 目标验收表
@@ -256,7 +256,7 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板覆盖五类。555 临时副本给 C1 注入丝印冲突，修复后 1 → 0，原生 DRC 前后均为 0。板框缺口已实测。过孔、料号和孤立走线待实板验证 | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（141 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（148 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 已完成首轮并复核修复后复测；误报仅按指定网络线宽基准统计 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 待配置 API Key 后实测 | `zhuomo providers --verify <proj>` |
 
