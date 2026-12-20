@@ -245,7 +245,7 @@ py -3.12 run_tests.py
 | 干净板基线测试（`clean_2layer` / `clean_4layer_12parts`） | 无缺陷的 2 层与 4 层合成 `.eprj3` 工程 | 12 条规则全部通过，`0` 误报 |
 | 阈值边界值测试（`0.29 / 0.30 / 0.31mm`） | 对 `MFG_VIA_TO_EDGE` 与 `MFG_PAD_SPACING` 分别注入 `0.29`、`0.30`、`0.31mm` 间距 | `0.29mm` 精确命中报错，`0.30mm` 与 `0.31mm` 均通过 |
 | 5 项自动修复与零差异校验（`test_apply_fixes_all_five_rules_with_zero_untouched_diff`） | 同时注入丝印冲突、过孔贴边、板框开口、缺立创编号、悬空走线并执行 `--apply` | 自动备份原工程，5 项全部修复且复检告警归零，非目标图元零差异校验通过，生成 `fix_log.json` |
-| 过孔连接保护（[回归用例](tests/test_via_contact.py)） | 圆弧或同网走线中段接触过孔，或直线端点跟随移动 | 只有唯一端点距过孔中心不超过 0.001 mm 的直线才可跟随。预演若发现支线、焊盘或过孔断连，或随动线新增异网走线、焊盘接触，则跳过。写后重读发现这些变化时回滚 |
+| 过孔连接保护（[回归用例](tests/test_via_contact.py)） | 圆弧或同网走线中段接触过孔，或直线端点跟随移动 | 只有唯一端点距过孔中心不超过 0.001 mm 的直线才可跟随。预演检查支线、焊盘、过孔和实心铺铜的同网断连，以及异网或未知网络接触。通孔检查各铜层，随动线只看所在层，填充保留挖空。可疑填充或可能碰到仅有边界的异网铺铜时跳过。写后重读发现风险则回滚 |
 | 阻塞跳过与 DRC 恶化回滚（`test_blocked_via_is_skipped_without_rerouting` / `test_drc_regression_triggers_verbatim_rollback`） | 过孔内移路径被无关走线阻挡；以及人为制造复跑 DRC 报错增加 | 阻塞过孔标记 `skipped` 并给出人工指引（不强行重布线）；DRC 恶化时恢复目标 PCB，`.epcb2` 与修改前逐字节一致 |
 
 ## 目标验收表
@@ -256,7 +256,7 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板覆盖五类。555 临时副本给 C1 注入丝印冲突，修复后 1 → 0，原生 DRC 前后均为 0。板框缺口已实测。过孔、料号和孤立走线待实板验证 | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（151 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（156 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 已完成首轮并复核修复后复测；误报仅按指定网络线宽基准统计 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 待配置 API Key 后实测 | `zhuomo providers --verify <proj>` |
 
