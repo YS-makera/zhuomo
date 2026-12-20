@@ -50,6 +50,28 @@ class RobustPathTests(unittest.TestCase):
                 self.assertTrue(snap.outline_write_block)
                 self.assertTrue(any("bad" in item for item in snap.parse_notes))
 
+    def test_outline_dependency_follows_rule_declaration(self):
+        from zhuomo.rules.base import RuleEngine
+        from zhuomo.rules.manufacturing import BoardOutlineOpenRule
+
+        class NewOutlineRule(BoardOutlineOpenRule):
+            rule_id = "TEST_OUTLINE"
+
+        records = [
+            format_log_line("DOCHEAD", "", 1, dict(docType="PCB", uuid="pcb1")),
+            format_log_line("LINE", "gap", 2, dict(layerId=11, startX=0, startY=0, endX=20, endY=0)),
+        ]
+        engine = RuleEngine({"rules": {"TEST_OUTLINE": {"auto_fixable": True}}}, rules=[NewOutlineRule()])
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = load_project_snapshot(_write_project(tmp, records))
+            normal, = engine.run(snapshot).findings
+            self.assertTrue(normal.fixable)
+            self.assertIn("板框未闭合", normal.message)
+            snapshot.outline_incomplete = True
+            partial, = engine.run(snapshot).findings
+            self.assertFalse(partial.fixable)
+            self.assertTrue(partial.metadata["pending"])
+
     def test_partial_outline_keeps_read_only_checks_but_blocks_geometry_writes(self):
         from zhuomo.rules.base import RuleEngine
         from zhuomo.rules.config import load_rules_config
@@ -73,6 +95,9 @@ class RobustPathTests(unittest.TestCase):
             self.assertEqual({f.rule_id for f in check.findings}, rules)
             self.assertTrue(all(not f.fixable and f.metadata["pending"] for f in check.findings))
             self.assertTrue(any("bad" in item for item in check.review_items))
+            opening = next(f for f in check.findings if f.rule_id == "MFG_BOARD_OUTLINE_OPEN")
+            self.assertIn("板框解析不完整", opening.message)
+            self.assertIn("可能由缺段造成", opening.message)
             original = snapshot.pcb_file.read_bytes()
             for apply in (False, True):
                 fix = FixEngine(cfg).run(project, apply=apply, only_rules=rules)

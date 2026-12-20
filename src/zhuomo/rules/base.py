@@ -14,6 +14,7 @@ class BaseRule(ABC):
 
     rule_id: str = ""
     category: str = ""
+    depends_on_outline: bool = False  # 自动修复需要完整板框时设为 True
 
     @abstractmethod
     def check(
@@ -121,9 +122,7 @@ class RuleEngine:
                 f.severity = severity
                 f.category = rule.category
                 f.fixable = f.fixable and auto_fixable
-                if snapshot.outline_incomplete and rule.rule_id in {
-                    "MFG_BOARD_OUTLINE_OPEN", "MFG_VIA_TO_EDGE", "MFG_SILKSCREEN_OVERLAP",
-                }:
+                if snapshot.outline_incomplete and rule.depends_on_outline:
                     # 已解析的边可用于只读告警，无法保证移动后的图元仍在完整板框内。
                     f.fixable = False
                     f.metadata["pending"] = True

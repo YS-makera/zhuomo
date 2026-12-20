@@ -86,6 +86,7 @@ def _same_side_pads(silk_layer_id: int, pads: list[PadInfo]) -> list[PadInfo]:
 
 class SilkscreenOverlapRule(BaseRule):
     rule_id = "MFG_SILKSCREEN_OVERLAP"
+    depends_on_outline = True
     category = "manufacturing"
 
     def check(self, snapshot: BoardSnapshot, rule_cfg: dict[str, Any], semantic: SemanticContext) -> list[Finding]:
@@ -125,6 +126,7 @@ class SilkscreenOverlapRule(BaseRule):
 
 class ViaToEdgeRule(BaseRule):
     rule_id = "MFG_VIA_TO_EDGE"
+    depends_on_outline = True
     category = "manufacturing"
 
     def check(self, snapshot: BoardSnapshot, rule_cfg: dict[str, Any], semantic: SemanticContext) -> list[Finding]:
@@ -197,6 +199,7 @@ class PadSpacingRule(BaseRule):
 
 class BoardOutlineOpenRule(BaseRule):
     rule_id = "MFG_BOARD_OUTLINE_OPEN"
+    depends_on_outline = True
     category = "manufacturing"
 
     def check(self, snapshot: BoardSnapshot, rule_cfg: dict[str, Any], semantic: SemanticContext) -> list[Finding]:
@@ -236,12 +239,13 @@ class BoardOutlineOpenRule(BaseRule):
         if len(open_pts) >= 2:
             gap_mm = math.hypot(open_pts[0][0] - open_pts[1][0], open_pts[0][1] - open_pts[1][1])
 
+        prefix = "板框解析不完整，开口可能由缺段造成。可读部分" if snapshot.outline_incomplete else "板框未闭合，"
         return [
             Finding(
                 rule_id=self.rule_id,
                 category=self.category,
                 severity="error",
-                message=f"板框未闭合，存在 {len(open_pts)} 个未连接端点（缺口约 {gap_mm:.3f}mm）",
+                message=f"{prefix}存在 {len(open_pts)} 个未连接端点（缺口约 {gap_mm:.3f}mm）",
                 coordinates_mm=[Point2D(x, y) for x, y in open_pts],
                 element_ids=[seg.id for seg in snapshot.outlines],
                 fixable=True,
