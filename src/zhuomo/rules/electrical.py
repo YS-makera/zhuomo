@@ -149,9 +149,9 @@ class DanglingNetRule(BaseRule):
             start = Point(trk.start_x_mm, trk.start_y_mm)
             end = Point(trk.end_x_mm, trk.end_y_mm)
             tol = trk.width_mm / 2 + _CONNECT_TOL_MM
-            corridor = LineString([start, end]).buffer(tol)
+            corridor = LineString(track_points(trk)).buffer(tol)
             start_ok = end_ok = False
-            isolated = bool(trk.net_name) and trk.layer_id in (1, 2)
+            isolated = not trk.points_mm and bool(trk.net_name) and trk.layer_id in (1, 2)
             for i in index.query(corridor, predicate="intersects"):
                 layer, net, other_id, uncertain = objects[i]
                 if layer not in (trk.layer_id, 12) or other_id == trk.id:

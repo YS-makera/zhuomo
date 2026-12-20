@@ -1,0 +1,107 @@
+"""过孔内移只允许可跟随的直线端点，写后须保留原接触。"""
+
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tests.golden.generator import default_test_supply_client
+from tests.test_phase3_review_fixes import _write_project
+from zhuomo.eda.eprj3_parser import format_log_line, load_project_snapshot
+from zhuomo.fixer.engine import FixEngine
+from zhuomo.models import SemanticContext
+from zhuomo.rules.config import load_rules_config
+from zhuomo.rules.electrical import DanglingNetRule
+
+
+class ViaContactTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.fixer = FixEngine(load_rules_config(), default_test_supply_client())
+
+    def board(self, kind=None, **geometry):
+        records = [
+            format_log_line("DOCHEAD", "", 1, dict(docType="PCB", uuid="pcb1")),
+            format_log_line("POLY", "b", 2, dict(layerId=11, path=["R", 0, 400, 400, 400, 0, 0])),
+            format_log_line("VIA", "v", 3, dict(netName="N", centerX=8, centerY=200,
+                                               viaDiameter=12, holeDiameter=6)),
+            format_log_line("LINE", "l", 4, dict(layerId=2, netName="N", width=4,
+                                                 startX=8, startY=200, endX=150, endY=200)),
+        ]
+        if kind:
+            records.append(format_log_line(kind, "a", 5, dict(
+                layerId=1, netName="N", width=4, startY=180, endY=220, **geometry)))
+        return _write_project(str(self.root), records)
+
+    def test_via_touching_middle_is_not_moved_in_preview_or_apply(self):
+        for kind, shape in [
+            ("ARC", dict(startX=28, endX=28, angle=-180, arcType="DOT")),
+            ("LINE", dict(startX=8, endX=8)),
+            ("LINE", dict(startX=15, endX=15)),  # 仅铜箔边缘重叠
+        ]:
+            with self.subTest(kind=kind, shape=shape):
+                project = self.board(kind, **shape)
+                pcb = self.root / "pcb/PCB1.epcb2"
+                original = pcb.read_bytes()
+                for apply in (False, True):
+                    report = self.fixer.run(project, apply=apply, only_rules={"MFG_VIA_TO_EDGE"})
+                    self.assertEqual([op.status for op in report.operations], ["skipped"])
+                    self.assertFalse(report.applied)
+                    self.assertEqual(pcb.read_bytes(), original)
+
+    def test_arc_at_via_is_not_offered_for_deletion(self):
+        project = self.board("ARC", startX=28, endX=28, angle=-180, arcType="DOT")
+        snapshot = load_project_snapshot(project)
+        findings = DanglingNetRule().check(snapshot, {}, SemanticContext())
+        self.assertFalse(any(f.fixable for f in findings if "a" in f.element_ids))
+
+    def test_isolated_arc_is_diagnostic_only(self):
+        project = self.board("ARC", startX=128, endX=128, angle=-180, arcType="DOT")
+        findings = DanglingNetRule().check(load_project_snapshot(project), {}, SemanticContext())
+        arc = next(f for f in findings if "a" in f.element_ids)
+        self.assertFalse(arc.fixable)
+
+    def test_follower_cannot_break_contact_with_stationary_via(self):
+        project = self.board()
+        pcb = self.root / "pcb/PCB1.epcb2"
+        with pcb.open("a", encoding="utf8") as stream:
+            print(format_log_line("VIA", "v2", 6, dict(netName="N", centerX=90, centerY=200,
+                                                      viaDiameter=12, holeDiameter=6)), file=stream)
+        original = pcb.read_bytes()
+
+        def rotate_follower(kind, rid, ticket, body):
+            if kind == "LINE" and rid == "l":
+                body = dict(body, endY=300)
+            return format_log_line(kind, rid, ticket, body)
+
+        with patch("zhuomo.fixer.engine.format_log_line", side_effect=rotate_follower):
+            report = self.fixer.run(project, apply=True, only_rules={"MFG_VIA_TO_EDGE"})
+        self.assertTrue(report.rolled_back)
+        self.assertIn("v2", report.rollback_reason)
+        self.assertEqual(pcb.read_bytes(), original)
+
+    def test_endpoint_can_follow(self):
+        project = self.board()
+        report = self.fixer.run(project, apply=True, only_rules={"MFG_VIA_TO_EDGE"})
+        self.assertTrue(report.applied, report.rollback_reason)
+        snap = load_project_snapshot(project)
+        self.assertGreater(snap.vias[0].x_mm, 0.5)
+        self.assertAlmostEqual(snap.vias[0].x_mm, snap.tracks[0].start_x_mm)
+
+    def test_same_net_endpoint_detachment_rolls_back(self):
+        project = self.board()
+        pcb = self.root / "pcb/PCB1.epcb2"
+        original = pcb.read_bytes()
+
+        def disconnect(kind, rid, ticket, body):
+            if kind == "LINE" and rid == "l":
+                body = dict(body, startX=50)
+            return format_log_line(kind, rid, ticket, body)
+
+        with patch("zhuomo.fixer.engine.format_log_line", side_effect=disconnect):
+            report = self.fixer.run(project, apply=True, only_rules={"MFG_VIA_TO_EDGE"})
+        self.assertTrue(report.rolled_back)
+        self.assertIn("接触", report.rollback_reason)
+        self.assertEqual(pcb.read_bytes(), original)

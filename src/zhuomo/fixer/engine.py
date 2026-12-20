@@ -48,6 +48,23 @@ DrcRunner = Callable[[Path], dict[str, Any]]
 _MIN_TRACK_CLEARANCE_MM = 0.15
 
 
+def _via_contacts(snapshot: BoardSnapshot, moved: set[str], followed: set[str]) -> set[tuple[str, str, int]]:
+    """复核移动过孔及被拖动直线与其他过孔原有的同网接触。"""
+    contacts = set()
+    changed_tracks = [t for t in snapshot.tracks if t.id in followed]
+    for via in snapshot.vias:
+        if not via.net_name:
+            continue
+        point = Point(via.x_mm, via.y_mm)
+        candidates = snapshot.tracks if via.id in moved else changed_tracks
+        for trk in candidates:
+            if trk.net_name != via.net_name:
+                continue
+            if point.distance(LineString(track_points(trk))) <= (via.diameter_mm + trk.width_mm) / 2 + 1e-9:
+                contacts.add((via.id, trk.id, trk.layer_id))
+    return contacts
+
+
 def _new_hex16() -> str:
     return uuid.uuid4().hex[:16]
 
@@ -531,13 +548,19 @@ class FixEngine:
             # Native DRC may omit nets. A move must preserve both the via and its tracks.
             if any(op.action == "move_via_inward" and op.status == "planned" for op in operations):
                 nets = {("VIA", v.id): v.net_name for v in after_snap.vias}
-                nets.update({("LINE", t.id): t.net_name for t in after_snap.tracks})
+                nets.update({("LINE", t.id): t.net_name for t in after_snap.tracks if not t.points_mm})
                 for rec in new_records:
                     key = rec.type, rec.id
                     if rec.type in ("VIA", "LINE") and not rec.deleted:
                         expected = active[key].body.get("netName") or ""
                         if nets.get(key) != expected:
                             raise ValueError(f"{rec.type} {rec.id} 网络变化：{expected} → {nets.get(key, '图元缺失')}")
+                moved = {r.id for r in new_records if r.type == "VIA"}
+                followed = {r.id for r in new_records if r.type == "LINE" and not r.deleted}
+                lost = _via_contacts(snapshot, moved, followed) - _via_contacts(after_snap, moved, followed)
+                if lost:
+                    via_id, track_id, layer = min(lost)
+                    raise ValueError(f"过孔 {via_id} 与第 {layer} 层走线 {track_id} 失去接触")
             after = engine.run(after_snap, semantic=semantic, only_rules=only_rules)
             for op in operations:
                 if op.status != "planned":
@@ -693,30 +716,28 @@ class FixEngine:
             return {"skipped": True, "reason": "内移后过孔超出板框范围，需要人工调整"}
 
         attached: list[tuple[str, str]] = []
-        attached_ids: set[str] = set()
-        tol = via.diameter_mm / 2.0 + 0.05
-        for trk in snapshot.tracks:
-            # 只有「几何贴近且同网」的走线才算连在过孔上；异网贴近是净空冲突，
-            # 拖动它会把不同网络叠到一起（短路），必须交给下面的净空否决去跳过
-            same_net = bool(via.net_name) and trk.net_name == via.net_name
-            near_start = math.hypot(trk.start_x_mm - via.x_mm, trk.start_y_mm - via.y_mm) <= tol
-            near_end = math.hypot(trk.end_x_mm - via.x_mm, trk.end_y_mm - via.y_mm) <= tol
-            if not same_net:
-                if near_start or near_end:
-                    return {
-                        "skipped": True,
-                        "reason": f"过孔 {via.id} 附近有异网走线 {trk.net_name or trk.id}，"
-                                  f"内移可能造成短路，涉及重布线已自动跳过",
-                    }
-                continue
-            if near_start:
-                attached.append((trk.id, "start"))
-                attached_ids.add(trk.id)
-            elif near_end:
-                attached.append((trk.id, "end"))
-                attached_ids.add(trk.id)
-
         via_rad = via.diameter_mm / 2.0
+        for trk in snapshot.tracks:
+            line = LineString(track_points(trk))
+            same_net = bool(via.net_name) and trk.net_name == via.net_name
+            contact_distance = via_rad + trk.width_mm / 2
+            old_distance = via_pt.distance(line)
+            if not same_net:
+                if old_distance <= via_rad + max(0.05, trk.width_mm / 2):
+                    return {"skipped": True, "reason": f"过孔 {via.id} 接近异网走线 {trk.id}，涉及重布线已自动跳过"}
+                if new_pt.distance(line) - contact_distance < _MIN_TRACK_CLEARANCE_MM:
+                    return {"skipped": True, "reason": f"过孔 {via.id} 内移将与网络 {trk.net_name or trk.id} 走线冲突，需人工重布线"}
+                continue
+
+            # 圆弧按采样折线保守留量。只有唯一、对准过孔中心的直线端点能安全随动。
+            if old_distance > contact_distance + (0.05 if trk.points_mm else 1e-9):
+                continue
+            at_start = math.hypot(trk.start_x_mm - via.x_mm, trk.start_y_mm - via.y_mm) <= 0.001
+            at_end = math.hypot(trk.end_x_mm - via.x_mm, trk.end_y_mm - via.y_mm) <= 0.001
+            if trk.points_mm or at_start == at_end:
+                return {"skipped": True, "reason": f"过孔 {via.id} 接触同网走线 {trk.id} 的圆弧或非唯一端点，内移可能断连"}
+            attached.append((trk.id, "start" if at_start else "end"))
+
         for pad in snapshot.pads:
             if new_pt.distance(pad_to_geometry(pad)) - via_rad < _MIN_TRACK_CLEARANCE_MM:
                 return {
@@ -731,14 +752,4 @@ class FixEngine:
                     "skipped": True,
                     "reason": f"过孔 {via.id} 内移后将与过孔 {other.id} 间距不足，涉及重布线已自动跳过",
                 }
-        for trk in snapshot.tracks:
-            if trk.id in attached_ids or (via.net_name and trk.net_name == via.net_name):
-                continue
-            line = LineString(track_points(trk))
-            if new_pt.distance(line) - (via_rad + trk.width_mm / 2.0) < _MIN_TRACK_CLEARANCE_MM:
-                return {
-                    "skipped": True,
-                    "reason": f"过孔 {via.id} ({via.x_mm:.2f}, {via.y_mm:.2f})mm 内移将与网络 {trk.net_name or trk.id} 走线冲突，涉及重布线已自动跳过，请在编辑器中先让开该走线",
-                }
-
         return {"skipped": False, "new_xy_mm": (nx, ny), "attached_tracks": attached}
