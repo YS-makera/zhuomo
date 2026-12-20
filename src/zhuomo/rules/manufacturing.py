@@ -27,7 +27,7 @@ def pad_to_geometry(pad: PadInfo):
     """Build shapely geometry for a pad in mm."""
     shape = pad.shape.upper()
     if shape in ("ROUND", "CIRCLE") and abs(pad.width_mm - pad.height_mm) < 1e-4:
-        return Point(pad.x_mm, pad.y_mm).buffer(pad.width_mm / 2.0, resolution=64)
+        return Point(pad.x_mm, pad.y_mm).buffer(pad.width_mm / 2.0, quad_segs=64)
     half_w = max(pad.width_mm, 0.01) / 2.0
     half_h = max(pad.height_mm, 0.01) / 2.0
     return box(pad.x_mm - half_w, pad.y_mm - half_h, pad.x_mm + half_w, pad.y_mm + half_h)

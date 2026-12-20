@@ -7,6 +7,7 @@ import math
 import os
 import uuid
 from collections import Counter, defaultdict
+from dataclasses import replace
 from tempfile import NamedTemporaryFile
 from pathlib import Path
 from typing import Any, Callable
@@ -31,6 +32,7 @@ from zhuomo.models import (
     LogRecord,
     SemanticContext,
     SilkscreenInfo,
+    mil_to_mm,
     mm_to_mil,
     track_points,
 )
@@ -63,6 +65,48 @@ def _via_contacts(snapshot: BoardSnapshot, moved: set[str], followed: set[str]) 
             if point.distance(LineString(track_points(trk))) <= (via.diameter_mm + trk.width_mm) / 2 + 1e-9:
                 contacts.add((via.id, trk.id, trk.layer_id))
     return contacts
+
+
+def _follower_contacts(snapshot: BoardSnapshot, followed: set[str]):
+    """按走线、铜层及对端图元记录接触。通孔焊盘（12 层）贯穿铜层。"""
+    same_net, other_net = set(), set()
+    for track in snapshot.tracks:
+        if track.id not in followed or track.points_mm:
+            continue
+        line = LineString(track_points(track))
+        radius = track.width_mm / 2 + 1e-9
+        for other in snapshot.tracks:
+            if other is track or other.layer_id != track.layer_id:
+                continue
+            if line.distance(LineString(track_points(other))) <= radius + other.width_mm / 2:
+                contacts = same_net if track.net_name == other.net_name else other_net
+                kind = "圆弧" if other.points_mm else "走线"
+                contacts.add((track.id, track.layer_id, kind, other.id))
+        for pad in snapshot.pads:
+            if pad.layer_id not in (track.layer_id, 12):
+                continue
+            if line.distance(pad_to_geometry(pad)) <= radius:
+                contacts = same_net if track.net_name == pad.net_name else other_net
+                contacts.add((track.id, track.layer_id, "焊盘", pad.id))
+    return same_net, other_net
+
+
+def _move_contact_risk(before: BoardSnapshot, after: BoardSnapshot, moved: set[str], followed: set[str]) -> str:
+    """预览与写后使用同一接触判据。仅比较网络名无法识别随动线旋转导致的断路。"""
+    lost = _via_contacts(before, moved, followed) - _via_contacts(after, moved, followed)
+    if lost:
+        via_id, track_id, layer = min(lost)
+        return f"过孔 {via_id} 与第 {layer} 层走线 {track_id} 失去接触"
+    if followed:
+        prior, foreign = _follower_contacts(before, followed)
+        current, new_foreign = _follower_contacts(after, followed)
+        if prior - current:
+            track_id, layer, kind, obj = min(prior - current)
+            return f"第 {layer} 层随动线 {track_id} 与同网{kind} {obj} 失去接触"
+        if new_foreign - foreign:
+            track_id, layer, kind, obj = min(new_foreign - foreign)
+            return f"第 {layer} 层随动线 {track_id} 新增与异网或未知网络{kind} {obj} 的接触"
+    return ""
 
 
 def _new_hex16() -> str:
@@ -265,6 +309,8 @@ class FixEngine:
         rules_cfg = self.config.get("rules", {})
         outline_geom = build_outline_geometry(snapshot.outlines)
         outline_poly = _outline_polygon(snapshot)
+        planned_board = snapshot
+        planned_lines: set[str] = set()
 
         for finding in check_report.findings:
             if not finding.fixable:
@@ -319,7 +365,7 @@ class FixEngine:
                 rcfg = rules_cfg.get("MFG_VIA_TO_EDGE", {})
                 min_dist = float(rcfg.get("min_distance_mm", 0.30))
                 margin = float(rcfg.get("inset_margin_mm", 0.05))
-                plan = self._plan_via_inward_move(via, snapshot, outline_geom, outline_poly, min_dist, margin)
+                plan = self._plan_via_inward_move(via, planned_board, outline_geom, outline_poly, min_dist, margin)
                 if plan["skipped"]:
                     operations.append(
                         FixOperation(
@@ -339,6 +385,13 @@ class FixEngine:
                     operations.append(FixOperation(finding.rule_id, vid, "move_via_inward", {}, {},
                                                    "过孔或关联走线已锁定或不存在", "skipped"))
                     continue
+                followed = {tid for tid, _ in plan["attached_tracks"]}
+                if planned_lines & followed:
+                    operations.append(FixOperation(finding.rule_id, vid, "move_via_inward", {}, {},
+                                                   "同一走线已随另一过孔移动，请复检后重试", "skipped"))
+                    continue
+                planned_lines.update(followed)
+                planned_board = plan["candidate"]
                 nx_mm, ny_mm = plan["new_xy_mm"]
                 nx_mil, ny_mil = round(mm_to_mil(nx_mm), 4), round(mm_to_mil(ny_mm), 4)
                 orig_via = active.get(("VIA", vid))
@@ -557,10 +610,9 @@ class FixEngine:
                             raise ValueError(f"{rec.type} {rec.id} 网络变化：{expected} → {nets.get(key, '图元缺失')}")
                 moved = {r.id for r in new_records if r.type == "VIA"}
                 followed = {r.id for r in new_records if r.type == "LINE" and not r.deleted}
-                lost = _via_contacts(snapshot, moved, followed) - _via_contacts(after_snap, moved, followed)
-                if lost:
-                    via_id, track_id, layer = min(lost)
-                    raise ValueError(f"过孔 {via_id} 与第 {layer} 层走线 {track_id} 失去接触")
+                risk = _move_contact_risk(snapshot, after_snap, moved, followed)
+                if risk:
+                    raise ValueError(risk)
             after = engine.run(after_snap, semantic=semantic, only_rules=only_rules)
             for op in operations:
                 if op.status != "planned":
@@ -732,10 +784,19 @@ class FixEngine:
             # 圆弧按采样折线保守留量。只有唯一、对准过孔中心的直线端点能安全随动。
             if old_distance > contact_distance + (0.05 if trk.points_mm else 1e-9):
                 continue
-            at_start = math.hypot(trk.start_x_mm - via.x_mm, trk.start_y_mm - via.y_mm) <= 0.001
-            at_end = math.hypot(trk.end_x_mm - via.x_mm, trk.end_y_mm - via.y_mm) <= 0.001
+            start_dist = math.hypot(trk.start_x_mm - via.x_mm, trk.start_y_mm - via.y_mm)
+            end_dist = math.hypot(trk.end_x_mm - via.x_mm, trk.end_y_mm - via.y_mm)
+            at_start, at_end = start_dist <= 0.001, end_dist <= 0.001
             if trk.points_mm or at_start == at_end:
-                return {"skipped": True, "reason": f"过孔 {via.id} 接触同网走线 {trk.id} 的圆弧或非唯一端点，内移可能断连"}
+                if trk.points_mm:
+                    reason = "接触圆弧"
+                elif at_start and at_end:
+                    reason = "两端均位于过孔中心"
+                elif min(start_dist, end_dist) <= contact_distance + 1e-9:
+                    reason = "端点偏离过孔中心超过 0.001 mm"
+                else:
+                    reason = "走线中段接触过孔"
+                return {"skipped": True, "reason": f"过孔 {via.id} 与走线 {trk.id}：{reason}，内移可能断连"}
             attached.append((trk.id, "start" if at_start else "end"))
 
         for pad in snapshot.pads:
@@ -752,4 +813,20 @@ class FixEngine:
                     "skipped": True,
                     "reason": f"过孔 {via.id} 内移后将与过孔 {other.id} 间距不足，涉及重布线已自动跳过",
                 }
-        return {"skipped": False, "new_xy_mm": (nx, ny), "attached_tracks": attached}
+        # 先按写盘精度模拟本次内移，保留先前已接受的移动，避免多过孔方案相互覆盖。
+        nx, ny = (mil_to_mm(round(mm_to_mil(v), 4)) for v in (nx, ny))
+        ends = dict(attached)
+        tracks = []
+        for track in snapshot.tracks:
+            end = ends.get(track.id)
+            if end == "start":
+                track = replace(track, start_x_mm=nx, start_y_mm=ny)
+            elif end == "end":
+                track = replace(track, end_x_mm=nx, end_y_mm=ny)
+            tracks.append(track)
+        vias = [replace(v, x_mm=nx, y_mm=ny) if v.id == via.id else v for v in snapshot.vias]
+        candidate = replace(snapshot, tracks=tracks, vias=vias)
+        risk = _move_contact_risk(snapshot, candidate, {via.id}, set(ends))
+        if risk:
+            return {"skipped": True, "reason": f"{risk}，需人工重布线"}
+        return {"skipped": False, "new_xy_mm": (nx, ny), "attached_tracks": attached, "candidate": candidate}
