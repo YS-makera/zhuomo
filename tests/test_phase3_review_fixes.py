@@ -50,6 +50,51 @@ class RobustPathTests(unittest.TestCase):
                 self.assertTrue(snap.outline_write_block)
                 self.assertTrue(any("bad" in item for item in snap.parse_notes))
 
+    def test_partial_outline_keeps_read_only_checks_but_blocks_geometry_writes(self):
+        from zhuomo.rules.base import RuleEngine
+        from zhuomo.rules.config import load_rules_config
+        from zhuomo.fixer.engine import FixEngine
+
+        records = [
+            format_log_line("DOCHEAD", "", 1, dict(docType="PCB", uuid="pcb1")),
+            format_log_line("POLY", "good", 2, dict(layerId=11, path=["R", 0, 400, 400, 400, 0, 0])),
+            format_log_line("POLY", "bad", 3, dict(layerId=11, path=[0, 0, "ARC", 90, 1])),
+            format_log_line("VIA", "v", 4, dict(netName="N", centerX=60, centerY=8,
+                                               viaDiameter=12, holeDiameter=6)),
+            format_log_line("LINE", "gap", 5, dict(layerId=11, startX=200, startY=50, endX=220, endY=50)),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _write_project(tmp, records)
+            snapshot = load_project_snapshot(project)
+            self.assertEqual({seg.id for seg in snapshot.outlines}, {"good", "gap"})
+            rules = {"MFG_VIA_TO_EDGE", "MFG_BOARD_OUTLINE_OPEN"}
+            cfg = load_rules_config()
+            check = RuleEngine(cfg).run(snapshot, only_rules=rules)
+            self.assertEqual({f.rule_id for f in check.findings}, rules)
+            self.assertTrue(all(not f.fixable and f.metadata["pending"] for f in check.findings))
+            self.assertTrue(any("bad" in item for item in check.review_items))
+            original = snapshot.pcb_file.read_bytes()
+            for apply in (False, True):
+                fix = FixEngine(cfg).run(project, apply=apply, only_rules=rules)
+                self.assertFalse(fix.applied)
+                self.assertFalse(any(op.status in ("planned", "applied") for op in fix.operations))
+                self.assertEqual(snapshot.pcb_file.read_bytes(), original)
+
+    def test_partial_nested_outline_preserves_good_ring_and_checks_fill_bounds(self):
+        records = [
+            format_log_line("DOCHEAD", "", 1, dict(docType="PCB", uuid="pcb1")),
+            format_log_line("POLY", "mixed", 2, dict(layerId=11, path=[
+                ["R", 0, 100, 100, 100], [0, 0, "ARC", 90, 1]])),
+            format_log_line("POUR", "p", 3, dict(layerId=2, netName="GND", path=["R", 0, 100, 100, 100])),
+            format_log_line("POURED", '["POURED","p"]', 4, {
+                "pourFill": [{"fill": True, "path": [["R", 0, 100, 100, 100]]}]}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            snap = load_project_snapshot(_write_project(tmp, records))
+        self.assertEqual(len(snap.outlines), 1)
+        self.assertTrue(snap.outline_write_block)
+        self.assertTrue(snap.pours[0].geometry_suspect)
+
     def test_broken_hole_cannot_turn_into_solid_ground(self):
         records = [
             format_log_line("DOCHEAD", "", 1, {"docType": "PCB", "uuid": "pcb1"}),

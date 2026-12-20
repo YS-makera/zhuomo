@@ -499,7 +499,6 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             return []
 
     suspect_pours: set[str] = set()
-    incomplete_outline = False
     # 真实填充铜皮（POURED）：id 形如 ["POURED","e693"]，指向对应 POUR 记录；坐标单位 10 mil。
     # 只取实心填充（fill=true）；fill=false 的描边不算铜皮。每个填充对象的 path 内可能
     # 有外环 + 多个反向内环（挖空），组内按偶奇规则处理，保留环分组。
@@ -820,12 +819,17 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                 )
         elif rtype in ("POLY", "POUR"):
             layer_id = int(b.get("layerId", 1))
-            subpaths = read_paths(b.get("path"), f"{rtype} {rid}")
-            if not subpaths and layer_id in outline_ids:
-                incomplete_outline = True
-                snapshot.outline_write_block = "板框路径不完整，请在编辑器复核"
-            pts = subpaths[0] if subpaths else []
-            if layer_id in outline_ids and pts:
+            path = b.get("path")
+            if layer_id in outline_ids:
+                # 板框的每段可单独检查。填充的内外环仍须作为整体解析，防止丢失孔洞。
+                nested = isinstance(path, list) and path and all(isinstance(x, list) for x in path)
+                subpaths = []
+                for part in (path if nested else [path]):
+                    segments = read_paths(part, f"{rtype} {rid}")
+                    if not segments:
+                        snapshot.outline_incomplete = True
+                        snapshot.outline_write_block = "板框路径不完整，请在编辑器复核"
+                    subpaths.extend(segments)
                 for sub in subpaths:
                     closed = len(sub) >= 3 and _points_close(sub[0], sub[-1])
                     snapshot.outlines.append(
@@ -836,7 +840,11 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                             closed=closed,
                         )
                     )
-            elif pts and (rtype == "POUR" or str(b.get("polyType", "")).upper() == "POUR" or b.get("netName")):
+            elif rtype == "POUR" or str(b.get("polyType", "")).upper() == "POUR" or b.get("netName"):
+                subpaths = read_paths(path, f"{rtype} {rid}")
+                if not subpaths:
+                    continue
+                pts = subpaths[0]
                 net = str(b.get("netName") or "")
                 if net:
                     nets.add(net)
@@ -938,10 +946,6 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                             geometry_suspect=net in suspect_nets,
                         )
                     )
-
-    if incomplete_outline:
-        # 禁止基于残缺板框生成补线或过孔内移方案。
-        snapshot.outlines.clear()
 
     # 填充几何的板框范围检查：超出板框（含 1mm 余量）或面积离谱时标记待核，
     # 避免单位/角度读错后被规则当成有效参考地。

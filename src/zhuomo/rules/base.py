@@ -121,6 +121,13 @@ class RuleEngine:
                 f.severity = severity
                 f.category = rule.category
                 f.fixable = f.fixable and auto_fixable
+                if snapshot.outline_incomplete and rule.rule_id in {
+                    "MFG_BOARD_OUTLINE_OPEN", "MFG_VIA_TO_EDGE", "MFG_SILKSCREEN_OVERLAP",
+                }:
+                    # 已解析的边可用于只读告警，无法保证移动后的图元仍在完整板框内。
+                    f.fixable = False
+                    f.metadata["pending"] = True
+                    f.suggestion = "部分板框路径缺失，请先在编辑器核对完整板框后再修复"
             all_findings.extend(findings)
 
         sev_counts = Counter(f.severity for f in all_findings)

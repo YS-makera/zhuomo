@@ -221,6 +221,7 @@ class BoardSnapshot:
     nets: list[str] = field(default_factory=list)
     outline_layer_id: int | None = None
     outline_write_block: str = ""
+    outline_incomplete: bool = False
     parse_notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -231,6 +232,7 @@ class BoardSnapshot:
             "layer_count": self.layer_count,
             "outline_layer_id": self.outline_layer_id,
             "outline_write_block": self.outline_write_block,
+            "outline_incomplete": self.outline_incomplete,
             "counts": {
                 "components": len(self.components),
                 "pads": len(self.pads),
