@@ -17,6 +17,7 @@ from zhuomo.models import (
     SemanticContext,
     SilkscreenInfo,
     ViaInfo,
+    same_known_net,
 )
 from zhuomo.rules.base import BaseRule
 
@@ -172,7 +173,7 @@ class PadSpacingRule(BaseRule):
                     continue
                 if p1.component_id and p1.component_id == p2.component_id:
                     continue
-                if p1.net_name and p1.net_name == p2.net_name:
+                if same_known_net(p1.net_name, p2.net_name):
                     continue
                 dist = pad_clearance_mm(p1, p2)
                 if dist < min_spacing - _EPS_MM:

@@ -32,6 +32,25 @@ def _write_project(tmp: str, records: list[str]) -> Path:
     return proj
 
 
+class PadSpacingTests(unittest.TestCase):
+    def test_only_known_identical_pad_nets_are_exempt(self):
+        from zhuomo.rules.manufacturing import PadSpacingRule
+
+        for left, right, count in [(" ", " ", 1), ("\t\u3000", "\t\u3000", 1), ("", "", 1),
+                                   ("N", " N ", 1), ("N", "M", 1), ("N", "N", 0)]:
+            with self.subTest(left=left, right=right), tempfile.TemporaryDirectory() as tmp:
+                records = [format_log_line("DOCHEAD", "", 1, dict(docType="PCB", uuid="pcb1"))]
+                for i, net in enumerate((left, right)):
+                    records.append(format_log_line("PAD", f"p{i}", i + 2, dict(
+                        componentId=f"c{i}", layerId=1, netName=net, x=100 + 16 * i, y=100,
+                        width=12, height=12, shape="ROUND")))
+                snap = load_project_snapshot(_write_project(tmp, records))
+                findings = PadSpacingRule().check(snap, {}, SemanticContext())
+                self.assertEqual(len(findings), count)
+                if count:
+                    self.assertEqual(findings[0].metadata["spacing_mm"], 0.1016)
+
+
 class RobustPathTests(unittest.TestCase):
     def test_truncated_paths_do_not_raise(self) -> None:
         self.assertEqual(_parse_poly_paths([0, 0, "ARC", 90, 1]), [[(0.0, 0.0)]])
