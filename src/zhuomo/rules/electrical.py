@@ -9,6 +9,7 @@ from typing import Any
 
 from shapely import STRtree
 from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry.base import BaseGeometry
 
 from zhuomo.ai.semantic import resolve_supply
 from zhuomo.rules.manufacturing import pad_to_geometry
@@ -30,7 +31,7 @@ from zhuomo.rules.base import BaseRule
 _CONNECT_TOL_MM = 0.05
 
 
-def _shape_geometry(shape: list[list[tuple[float, float]]]) -> Polygon | None:
+def fill_geometry(shape: list[list[tuple[float, float]]]) -> BaseGeometry | None:
     """把「外环 + 内环」的填充组按偶奇规则变成带孔几何；无效环先 buffer(0) 修正。"""
     rings = [ring for ring in shape if len(ring) >= 3]
     if not rings:
@@ -203,7 +204,7 @@ class CriticalRefGndRule(BaseRule):
 
         # 有实际填充时按填充几何算覆盖率（内环为挖空，按偶奇关系处理）；只有设计边界时
         # 退回边界并标注「近似」。同一层可能既有填充覆铜又有仅边界的覆铜，逐层记下来源。
-        gnd_polys_by_layer: dict[int, list[Polygon]] = defaultdict(list)
+        gnd_polys_by_layer: dict[int, list[BaseGeometry]] = defaultdict(list)
         basis_by_layer: dict[int, set[str]] = defaultdict(set)
         unparsed_gnd_layers: set[int] = set()
         suspect_layers: set[int] = set()
@@ -214,9 +215,9 @@ class CriticalRefGndRule(BaseRule):
             if getattr(pour, "geometry_suspect", False):
                 suspect_layers.add(layer)
                 continue
-            got: list[Polygon] = []
+            got: list[BaseGeometry] = []
             for shape in getattr(pour, "fill_shapes_mm", None) or []:
-                geom = _shape_geometry(shape)
+                geom = fill_geometry(shape)
                 if geom is not None and geom.area > 1e-9:
                     got.append(geom)
             if got:

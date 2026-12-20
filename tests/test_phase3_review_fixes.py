@@ -20,7 +20,7 @@ from zhuomo.models import (
     SemanticContext,
     TrackInfo,
 )
-from zhuomo.rules.electrical import CriticalRefGndRule, _shape_geometry
+from zhuomo.rules.electrical import CriticalRefGndRule, fill_geometry
 
 
 def _write_project(tmp: str, records: list[str]) -> Path:
@@ -190,7 +190,7 @@ class FillHoleAndScaleTests(unittest.TestCase):
     def test_odd_even_hole_is_cut_from_shape(self) -> None:
         outer = [(0, 0), (2, 0), (2, 1), (0, 1)]
         hole = [(0.4, 0), (0.6, 0), (0.6, 1), (0.4, 1)]
-        geom = _shape_geometry([outer, hole])
+        geom = fill_geometry([outer, hole])
         self.assertAlmostEqual(geom.area, 2.0 - 0.2, places=6)
 
     def test_poured_stroke_entries_are_ignored(self) -> None:

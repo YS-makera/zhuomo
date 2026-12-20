@@ -842,9 +842,8 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                     )
             elif rtype == "POUR" or str(b.get("polyType", "")).upper() == "POUR" or b.get("netName"):
                 subpaths = read_paths(path, f"{rtype} {rid}")
-                if not subpaths:
-                    continue
-                pts = subpaths[0]
+                # 边界损坏时仍保留铺铜身份和填充，避免自动内移把未解析区域视为空白。
+                pts = subpaths[0] if subpaths else []
                 net = str(b.get("netName") or "")
                 if net:
                     nets.add(net)
@@ -855,7 +854,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                         layer_id=layer_id,
                         points_mm=pts,
                         fill_shapes_mm=poured_fills.get(rid, []),
-                        geometry_suspect=rid in suspect_pours,
+                        geometry_suspect=not subpaths or rid in suspect_pours,
                     )
                 )
         elif rtype == "ARC":

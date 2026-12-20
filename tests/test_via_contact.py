@@ -55,6 +55,101 @@ class ViaContactTests(unittest.TestCase):
             format_log_line(kind, "branch", 5, dict(layerId=layer, netName=net, **branch)),
         ])
 
+    def obstacle_board(self, kind, *, net="M", layer=1, attached=True, y=39):
+        records = [
+            format_log_line("DOCHEAD", "", 1, dict(docType="PCB", uuid="pcb1")),
+            format_log_line("POLY", "b", 2, dict(layerId=11, path=["R", 0, 400, 400, 400, 0, 0])),
+            format_log_line("VIA", "v", 3, dict(netName="N", centerX=60, centerY=8,
+                                                viaDiameter=12, holeDiameter=6)),
+        ]
+        if attached:
+            records.append(format_log_line("LINE", "long", 4, dict(
+                layerId=1, netName="N", width=4, startX=60, startY=8, endX=340, endY=78)))
+        if kind == "VIA":
+            records.append(format_log_line("VIA", "w", 5, dict(
+                netName=net, centerX=120, centerY=y, viaDiameter=12, holeDiameter=6)))
+        else:
+            # POUR uses mil, POURED uses 10 mil. A via spans the stack even with no follower.
+            x, top, height = (115, y + 7, 12) if attached else (55, 34, 10)
+            boundary = ["R", x, top, 10, height]
+            path = ["R", x / 10, top / 10, 1, height / 10]
+            if kind == "HOLE":
+                boundary = ["R", 20, 70, 80, 70]
+                path = [["R", 2, 7, 8, 7], ["R", 4, 4, 4, 3.95]]
+            if kind == "BROKEN":
+                boundary = [55, 34, "L", 65]
+            records.append(format_log_line("POUR", "p", 5, dict(layerId=layer, netName=net, path=boundary)))
+            if kind != "BOUNDARY":
+                records.append(format_log_line("POURED", '["POURED","p"]', 6, dict(
+                    pourFill=[dict(fill=True, path=path)])))
+        return _write_project(str(self.root), records)
+
+    def test_follower_avoids_foreign_and_unknown_vias_and_fills(self):
+        for kind, attached, layer, expected in [
+            ("VIA", True, 1, "过孔 w"), ("POUR", True, 1, "铺铜 p"),
+            ("POUR", False, 2, "铺铜 p"), ("BOUNDARY", False, 1, "铺铜 p"),
+            ("BROKEN", False, 1, "铺铜 p"),
+        ]:
+            for net in ("M", "", " "):
+                with self.subTest(kind=kind, attached=attached, net=net):
+                    project = self.obstacle_board(kind, net=net, layer=layer, attached=attached)
+                    pcb = self.root / "pcb/PCB1.epcb2"
+                    original = pcb.read_bytes()
+                    for apply in (False, True):
+                        report = self.fixer.run(project, apply=apply, only_rules={"MFG_VIA_TO_EDGE"})
+                        self.assertEqual([op.status for op in report.operations], ["skipped"])
+                        self.assertIn(expected, report.operations[0].reason)
+                        self.assertFalse(report.applied)
+                        self.assertEqual(pcb.read_bytes(), original)
+
+    def test_through_via_preserves_inner_plane_and_checks_bad_fill(self):
+        for net, path, reason in [
+            ("M", ["R", 55, 34, 10, 10], "异网"),
+            ("N", ["R", 55, 11, 10, 8], "失去接触"),
+            ("M", [55, 34, "L", 65], "几何待核"),
+        ]:
+            with self.subTest(net=net, path=path):
+                project = self.obstacle_board("HOLE", attached=False)
+                pcb = self.root / "pcb/PCB1.epcb2"
+                with pcb.open("a", encoding="utf8") as out:
+                    print(format_log_line("LAYER_FILL", '["LAYER_FILL",15]', 7, dict(
+                        fill=[dict(netName=net, path=path)])), file=out)
+                original = pcb.read_bytes()
+                report = self.fixer.run(project, apply=True, only_rules={"MFG_VIA_TO_EDGE"})
+                self.assertEqual(report.operations[0].status, "skipped")
+                self.assertIn("第 15 层", report.operations[0].reason)
+                self.assertIn(reason, report.operations[0].reason)
+                self.assertEqual(pcb.read_bytes(), original)
+
+    def test_same_net_different_layer_and_fill_cutout_allow_move(self):
+        for kind, options in [
+            ("VIA", dict(net="N")), ("POUR", dict(net="N")),
+            ("POUR", dict(layer=2)), ("HOLE", dict(attached=False)),
+        ]:
+            with self.subTest(kind=kind, options=options):
+                project = self.obstacle_board(kind, **options)
+                if kind == "HOLE":
+                    self.assertEqual(len(load_project_snapshot(project).pours[0].fill_shapes_mm[0]), 2)
+                report = self.fixer.run(project, apply=True, only_rules={"MFG_VIA_TO_EDGE"})
+                self.assertTrue(report.applied, report.operations)
+
+    def test_write_corruption_creating_via_or_pour_contact_rolls_back(self):
+        def rotate(kind, rid, ticket, body):
+            if rid == "long":
+                body = dict(body, endY=140)
+            return format_log_line(kind, rid, ticket, body)
+
+        for kind, expected in [("VIA", "过孔 w"), ("POUR", "铺铜 p")]:
+            with self.subTest(kind=kind):
+                project = self.obstacle_board(kind, y=49)
+                pcb = self.root / "pcb/PCB1.epcb2"
+                original = pcb.read_bytes()
+                with patch("zhuomo.fixer.engine.format_log_line", side_effect=rotate):
+                    report = self.fixer.run(project, apply=True, only_rules={"MFG_VIA_TO_EDGE"})
+                self.assertTrue(report.rolled_back, report.operations)
+                self.assertIn(expected, report.rollback_reason)
+                self.assertEqual(pcb.read_bytes(), original)
+
     def test_unknown_net_never_moves_via_or_deletes_branch(self):
         for name in (" ", "", "\t\u3000"):
             for anchored in (False, True):
@@ -81,7 +176,8 @@ class ViaContactTests(unittest.TestCase):
                     same, foreign = _follower_contacts(snapshot, {"long"})
                     known = name == other == "N"
                     self.assertEqual((len(same), len(foreign)), (1, 0) if known else (0, 1))
-                    self.assertEqual(bool(_via_contacts(snapshot, {"v"}, set())), name == "N")
+                    same, foreign = _via_contacts(snapshot, {"v"}, set())
+                    self.assertEqual((len(same), len(foreign)), (1, 0) if name == "N" else (0, 1))
 
     def test_rotation_preserves_tee_arc_and_pad_contacts_or_skips(self):
         for kind, layer in [("LINE", 1), ("ARC", 1), ("PAD", 1), ("PAD", 12)]:

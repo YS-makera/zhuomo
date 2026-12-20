@@ -10,9 +10,11 @@ from collections import Counter, defaultdict
 from dataclasses import replace
 from tempfile import NamedTemporaryFile
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
+from shapely.errors import GEOSException
 from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points
 
 from zhuomo.eda.eprj3_parser import (
@@ -27,6 +29,7 @@ from zhuomo.fixer.backup import (
 )
 from zhuomo.models import (
     BoardSnapshot,
+    CopperPourInfo,
     FixOperation,
     FixReport,
     LogRecord,
@@ -39,6 +42,7 @@ from zhuomo.models import (
     track_points,
 )
 from zhuomo.rules.base import RuleEngine
+from zhuomo.rules.electrical import fill_geometry
 from zhuomo.rules.manufacturing import (
     build_outline_geometry,
     pad_to_geometry,
@@ -50,23 +54,24 @@ from zhuomo.rules.supply_chain import LcscLookupClient
 DrcRunner = Callable[[Path], dict[str, Any]]
 
 _MIN_TRACK_CLEARANCE_MM = 0.15
+_PourRegion = tuple[CopperPourInfo, BaseGeometry | None]
 
 
-def _via_contacts(snapshot: BoardSnapshot, moved: set[str], followed: set[str]) -> set[tuple[str, str, int]]:
-    """复核移动过孔及被拖动直线与其他过孔原有的同网接触。"""
-    contacts = set()
-    changed_tracks = [t for t in snapshot.tracks if t.id in followed]
+def _via_contacts(snapshot: BoardSnapshot, moved: set[str], followed: set[str]):
+    """移动过孔检查全部走线，静止过孔也要检查随动线带来的新增接触。"""
+    same_net, other_net = set(), set()
+    tracks = [(t, LineString(track_points(t))) for t in snapshot.tracks]
+    changed_tracks = [(t, line) for t, line in tracks if t.id in followed]
     for via in snapshot.vias:
-        if not has_net_name(via.net_name):
+        candidates = tracks if via.id in moved else changed_tracks
+        if not candidates:
             continue
         point = Point(via.x_mm, via.y_mm)
-        candidates = snapshot.tracks if via.id in moved else changed_tracks
-        for trk in candidates:
-            if not same_known_net(trk.net_name, via.net_name):
-                continue
-            if point.distance(LineString(track_points(trk))) <= (via.diameter_mm + trk.width_mm) / 2 + 1e-9:
+        for trk, line in candidates:
+            if point.distance(line) <= (via.diameter_mm + trk.width_mm) / 2 + 1e-9:
+                contacts = same_net if same_known_net(trk.net_name, via.net_name) else other_net
                 contacts.add((via.id, trk.id, trk.layer_id))
-    return contacts
+    return same_net, other_net
 
 
 def _follower_contacts(snapshot: BoardSnapshot, followed: set[str]):
@@ -93,9 +98,69 @@ def _follower_contacts(snapshot: BoardSnapshot, followed: set[str]):
     return same_net, other_net
 
 
-def _move_contact_risk(before: BoardSnapshot, after: BoardSnapshot, moved: set[str], followed: set[str]) -> str:
+def _pour_regions(snapshot: BoardSnapshot) -> Iterator[_PourRegion]:
+    """按填充组保留挖空和独立铜区。没有实心填充时，边界只能用于提示待核。"""
+    for pour in snapshot.pours:
+        shapes = pour.fill_shapes_mm or [[pour.points_mm]]
+        for shape in shapes:
+            region = None
+            if not pour.geometry_suspect:
+                try:
+                    region = fill_geometry(shape)
+                except GEOSException:
+                    # 几何运算失败时不能把该铜区当成空白。
+                    pass
+            yield pour, region
+
+
+def _pour_contact_risk(
+    before: BoardSnapshot, after: BoardSnapshot, moved: set[str], followed: set[str], regions: list[_PourRegion],
+) -> str:
+    """通孔跨层，随动线只检查所在铜层。内移不修改铺铜，原位置和新位置对照同一填充。"""
+    if not regions:
+        return ""
+    old_vias = {v.id: v for v in before.vias if v.id in moved}
+    old_tracks = {t.id: t for t in before.tracks if t.id in followed}
+    objects = []
+    for via in after.vias:
+        if via.id in moved:
+            old = old_vias[via.id]
+            objects.append((f"过孔 {via.id}", via.net_name, None, via.diameter_mm / 2,
+                            Point(old.x_mm, old.y_mm), Point(via.x_mm, via.y_mm)))
+    for track in after.tracks:
+        if track.id in followed:
+            old = old_tracks[track.id]
+            objects.append((f"随动线 {track.id}", track.net_name, track.layer_id, track.width_mm / 2,
+                            LineString(track_points(old)), LineString(track_points(track))))
+    for pour, region in regions:
+        for label, net, layer, radius, start, end in objects:
+            if layer is not None and pour.layer_id != layer:
+                continue
+            target = f"第 {pour.layer_id} 层铺铜 {pour.id}"
+            if region is None or region.area <= 1e-9:
+                return f"{target} 几何待核，无法确认{label}移动后的连接"
+            same = same_known_net(net, pour.net_name)
+            touches = end.distance(region) <= radius + 1e-9
+            if not same and touches:
+                if not pour.fill_shapes_mm:
+                    return f"{label}可能接触异网或未知网络的{target}，仅有边界，需核对实际填充"
+                return f"{label}移动后接触异网或未知网络的{target}"
+            if same and pour.fill_shapes_mm and not touches and start.distance(region) <= radius + 1e-9:
+                return f"{label}与同网{target}失去接触"
+    return ""
+
+
+def _move_contact_risk(
+    before: BoardSnapshot, after: BoardSnapshot, moved: set[str], followed: set[str],
+    regions: list[_PourRegion] | None = None,
+) -> str:
     """预览与写后使用同一接触判据。仅比较网络名无法识别随动线旋转导致的断路。"""
-    lost = _via_contacts(before, moved, followed) - _via_contacts(after, moved, followed)
+    prior, foreign = _via_contacts(before, moved, followed)
+    current, new_foreign = _via_contacts(after, moved, followed)
+    if new_foreign - foreign:
+        via_id, track_id, layer = min(new_foreign - foreign)
+        return f"第 {layer} 层走线 {track_id} 新增与异网或未知网络过孔 {via_id} 的接触"
+    lost = prior - current
     if lost:
         via_id, track_id, layer = min(lost)
         return f"过孔 {via_id} 与第 {layer} 层走线 {track_id} 失去接触"
@@ -108,7 +173,9 @@ def _move_contact_risk(before: BoardSnapshot, after: BoardSnapshot, moved: set[s
         if new_foreign - foreign:
             track_id, layer, kind, obj = min(new_foreign - foreign)
             return f"第 {layer} 层随动线 {track_id} 新增与异网或未知网络{kind} {obj} 的接触"
-    return ""
+    if regions is None:
+        regions = list(_pour_regions(after))
+    return _pour_contact_risk(before, after, moved, followed, regions)
 
 
 def _new_hex16() -> str:
@@ -312,6 +379,7 @@ class FixEngine:
         outline_geom = build_outline_geometry(snapshot.outlines)
         outline_poly = _outline_polygon(snapshot)
         planned_board = snapshot
+        pour_regions = None
         planned_lines: set[str] = set()
 
         for finding in check_report.findings:
@@ -367,7 +435,11 @@ class FixEngine:
                 rcfg = rules_cfg.get("MFG_VIA_TO_EDGE", {})
                 min_dist = float(rcfg.get("min_distance_mm", 0.30))
                 margin = float(rcfg.get("inset_margin_mm", 0.05))
-                plan = self._plan_via_inward_move(via, planned_board, outline_geom, outline_poly, min_dist, margin)
+                if pour_regions is None:
+                    # 预演期间不改铺铜，仅构造一次复杂填充。写后复检另从磁盘重建。
+                    pour_regions = list(_pour_regions(snapshot))
+                plan = self._plan_via_inward_move(via, planned_board, outline_geom, outline_poly,
+                                                  min_dist, margin, pour_regions)
                 if plan["skipped"]:
                     operations.append(
                         FixOperation(
@@ -737,6 +809,7 @@ class FixEngine:
         outline_poly: Polygon | None,
         min_dist: float,
         margin: float,
+        pour_regions: list[_PourRegion] | None = None,
     ) -> dict[str, Any]:
         if not has_net_name(via.net_name):
             return {"skipped": True, "reason": f"过孔 {via.id} 网络名未知，无法确认连接，已跳过内移"}
@@ -830,7 +903,7 @@ class FixEngine:
             tracks.append(track)
         vias = [replace(v, x_mm=nx, y_mm=ny) if v.id == via.id else v for v in snapshot.vias]
         candidate = replace(snapshot, tracks=tracks, vias=vias)
-        risk = _move_contact_risk(snapshot, candidate, {via.id}, set(ends))
+        risk = _move_contact_risk(snapshot, candidate, {via.id}, set(ends), pour_regions)
         if risk:
             return {"skipped": True, "reason": f"{risk}，需人工重布线"}
         return {"skipped": False, "new_xy_mm": (nx, ny), "attached_tracks": attached, "candidate": candidate}
