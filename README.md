@@ -5,7 +5,7 @@
 > ⚠️ **开发中（Pre-alpha），功能未完成。当前版本仅供比赛评审查看进度，按现状下载安装可能得不到预期结果。**
 >
 > **已经能用**：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、Agent Skill（支持 `summary` + `--semantic` 零配置宿主 Agent 语义接入）、立创/嘉立创 SMT 实时查料（含 LCSC 详情兜底与自动熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
-> **实测进度**　[三块开源广场工程对照](#开源广场真实工程实测对照)已完成首轮、三轮几何修复复测及遗留项人工工程复核（线宽基准 687 段，召回 37.7% → 96.2%）；六家厂商 API 实测待补。
+> **实测进度**　[三块开源广场工程对照](#开源广场真实工程实测对照)已完成首轮、三轮几何修复复测及遗留项人工工程复核（线宽基准 687 段，召回 37.7% → 96.2%）；[阶段四固定任务](#多模型厂商实测记录)已完成离线预检，厂商 API 实测待补。
 > **原生 DRC** 需要嘉立创 EDA 专业版 4.1.93+ 的 `checkDetailed`。已在 4.1.128 的 555 临时副本上复核丝印、板框、过孔、孤立走线、料号补填和回滚。
 > 详细边界见下方「当前状态：Pre-alpha」；想先确认能跑通，按「3 分钟验证」三步走。
 
@@ -256,24 +256,34 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板与 555 临时副本（EDA 4.1.128 原生 DRC）均已覆盖全部 5 类：丝印（1→0，DRC 0→0）、板框（0.508 mm POLY 补齐，DRC 0→0）、过孔（S2 同网过孔/焊盘断连拦截 + 安全对照 1→0，DRC 0→0）、孤立走线（1→0，DRC 0→0 + 异常回滚）、料号补填（未确认退让 + `R1=C23186` 1→0，无新增 DRC） | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（159 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（168 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 已完成首轮、三轮几何复测及遗留项人工工程复核；误报仅按指定网络线宽基准统计 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 待配置 API Key 后实测 | `zhuomo providers --verify <proj>` |
 
-## 多模型厂商实测记录（待实测填充）
+## 多模型厂商实测记录
 
-> `providers --verify` 分开记录传输成功和字段校验，附输入摘要哈希。全未通过时返回非零。结果需对照预先标注的任务人工判分，不能仅凭接口 PASS 计入厂商成绩。
+已固定 555 呼吸灯板语义任务 `555-v1`，**真实厂商通过 0/6**。使用同一份 21 器件、15 个有名网络的完整摘要。先预检，再指定一家实测。示例中的 `$board` 为本地 555 工程路径。CLI 从进程环境读取密钥。
 
-> 规则：同一作品版本 + 同一测试样例实测通过方可计数；同一厂商仅计 1 次。
+```powershell
+py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --dry-run
+py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --replay ./answers.json
+# 下一条会将工程摘要发送给指定厂商并消耗 API 额度
+py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepseek --json
+```
 
-| 厂商 | Provider ID | 模型名称及版本 | 同一测试样例 | 运行命令 | 状态与记录文件 |
-| --- | --- | --- | --- | --- | --- |
-| DeepSeek | `deepseek` | `deepseek-chat`（待实测标注精确版本） | 待定 | `py -3.12 -m zhuomo providers --verify <proj>` | 待实测 |
-| Google | `google` | `gemini-2.5-flash`（待实测标注精确版本） | 待定 | `py -3.12 -m zhuomo providers --verify <proj>` | 待实测 |
-| 阿里云通义千问 | `qwen` | `qwen-plus`（待实测标注精确版本） | 待定 | `py -3.12 -m zhuomo providers --verify <proj>` | 待实测 |
-| 智谱 AI | `zhipu` | `glm-4-plus`（待实测标注精确版本） | 待定 | `py -3.12 -m zhuomo providers --verify <proj>` | 待实测 |
-| 月之暗面 | `moonshot` | `moonshot-v1-8k`（待实测标注精确版本） | 待定 | `py -3.12 -m zhuomo providers --verify <proj>` | 待实测 |
-| MiniMax | `minimax` | `MiniMax-Text-01`（待实测标注精确版本） | 待定 | `py -3.12 -m zhuomo providers --verify <proj>` | 待实测 |
+- `--dry-run` 不发请求，退出码 0 表示输入匹配。离线 `--replay` 读取语义 JSON 对象。两者均不生成厂商实测记录。
+- 实测可加 `--model` 选择该厂商的具体模型。不指定 `--provider` 时会尝试所有已配置厂商。省略 `--benchmark` 时只验证通用语义接口与字段。
+- [五项预标注检查](src/zhuomo/ai/benchmark.py)逐项核对 C1 → U2.4 VBUS、C5 → U1.8 VBAT、无错误或重复配对、无高速关键网、VBUS 和 VBAT 的数值线宽。根据原始回答核对，排除程序推断脚号得分。C2 → U2.5 BAT 为可选项。线宽只查数值范围，仍需人工核实负载和理由。
+- 查看 `reports/provider_verification/` 下的本地记录。分开核对 `transport_ok`、`validation_ok`、`task.checks` 和人工结论。对照源码、提示词、摘要三项 SHA-256，记录请求模型、服务端返回模型与实测命令。缺少精确版本时注明待核。同厂商只计一次。
+
+| 厂商 | 单厂商参数 | 密钥环境变量 | 实测 |
+| --- | --- | --- | --- |
+| DeepSeek | `--provider deepseek` | `DEEPSEEK_API_KEY` | 待测 |
+| Google | `--provider google` | `GEMINI_API_KEY` | 待测 |
+| 通义千问 | `--provider qwen` | `DASHSCOPE_API_KEY` | 待测 |
+| 智谱 AI | `--provider zhipu` | `ZHIPU_API_KEY` | 待测 |
+| 月之暗面 | `--provider moonshot` | `MOONSHOT_API_KEY` | 待测 |
+| MiniMax | `--provider minimax` | `MINIMAX_API_KEY` | 待测 |
 
 ## 开源广场真实工程实测对照
 
