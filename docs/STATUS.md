@@ -28,6 +28,8 @@ Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall
 
 ## 已完成
 
+**2026-12-22 21:36 DeepSeek Batch 2 复测通过（5/5，已测 1/6 家、通过 1/6 家）**。`providers --verify … --provider deepseek --model deepseek-flash --benchmark 555 --json`：`mode=live`、`transport_ok=true`、`validation_ok=true`、`ok=true`，五项 checks 全 true，10.702 秒，返回 `deepseek-flash`（未给构建号）；`source_sha256=39b67e10…`、`prompt_sha256=716ee99d…`、`summary_sha256=192e8ef7…`；记录 `reports/provider_verification/deepseek_20261222_213642_877269.json`。DSH 复核：C1→U2.4 VCC(VBUS)、C5→U1.8 VDD(VBAT) 与板上引脚一致；C2→U2.5 BAT 为允许候选；CE(pin8)/RESET(pin4) 已排除；VBUS/VBAT 各 0.8 mm 并写明 1oz / 0.5–0.6A 假设。Batch 1 的 4/5 留档。另：GitHub 仓库 About 简介已去掉 `【开发中 Pre-alpha】` 前缀（API PATCH 200）。
+
 **2026-12-22 21:28 主仓门面升级、GitHub Actions CI 与评审快速核验入口（未改 `.py`，Batch 2 哈希不变）**。新增 `.github/workflows/ci.yml`（`windows-latest` Python 3.12 自动跑 `run_tests.py` 与 README 3 分钟离线演示）、`docs/评审快速核验入口.md`、`docs/assets/html-diff-555.png` 与 `docs/assets/html-review-555.png`（由 555 离线 HTML 交互报告实拍生成，无本机路径泄露）；更新 `README.md` 撤掉 `Pre-alpha` 劝退标签、改为诚实 Public Beta 状态卡，首屏嵌入双图与 CI/测试徽章并链接评审核验入口。实测 `169 tests OK` + Golden `12/15/0/0`、`ci.yml` YAML 解析通过、本地 CI 离线演示 `check/fix` 均 `exit 0`（HTML 10,559 B）、Batch 2 三项哈希（`39b67e10…`/`716ee99d…`/`192e8ef7…`）全部保持一致。
 
 **2026-12-22 21:17 阶段四 555 首测与 Batch 2 修复复审（通过）**。169 测试 OK、Golden 12/15/0/0；离线 dry-run 的 source/prompt/summary 哈希与 Batch 2 表一致（39b67e10…/716ee99d…/192e8ef7…）；555 摘要 21 器件 15 网，电源轨只 VBUS/VBAT；提示词新增地网契约且不泄题、判分未放宽；回放/预检 `ok=false`、通过数仍 0/6。路线判断：补契约 + 另起 Batch 2 正确。提醒：默认模型仍为 `deepseek-chat`（官方现列 `deepseek-flash`/`deepseek-v4-pro`）、rails 严格键集、`dropped_count>0` 即字段判否、16 号榜单为估算。详见学习仓 `17-阶段四首测与Batch2提示词修复复审.md`。

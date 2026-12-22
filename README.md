@@ -16,7 +16,7 @@
 > **当前版本状态（Public Beta · 公开测试中）**
 > - **已验证可用**：12 条投板前只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告（`check --html`）、零配置宿主 Agent Skill（`summary` + `--semantic`）、免 Key 嘉立创 SMT / LCSC 实时查料（含并发预取与熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
 > - **实测证据**：自动化 `169 tests OK` + Golden `12/15/0/0`；[三块开源广场真板对照](#开源广场真实工程实测对照)已完成三轮几何修复复测与人工工程复核（687 段供电线宽召回 **`37.7% → 96.2%`**，内电层面积与 EDA 导出 Gerber 交叉校验 `871.3 vs 867.7 mm²`）；555 临时副本已用 EDA `4.1.128` 原生 `pcb_Drc.checkDetailed` 实测覆盖全部 5 类自动修复与回滚。
-> - **进行中与使用边界**：[阶段四多模型实测](#多模型厂商实测记录)已锁定 `555-v1` 固定任务并完成 Batch 1 首测（DeepSeek 4/5，因线宽多出 GND 判未通过），Batch 2 已补清提示词地网契约待统一复测 6 家（当前通过 `0/6`）。自动写盘建议先在工程副本验证，完整边界见 [当前状态与边界](#当前状态与边界)。
+> - **进行中与使用边界**：[阶段四多模型实测](#多模型厂商实测记录)已锁定 `555-v1` 固定任务；DeepSeek Batch 1 为 4/5（线宽多出 GND，未通过），Batch 2 复测 5/5 通过。当前已测 1/6 家、通过 **1/6** 家（同厂商只计一次），其余 5 家待测。自动写盘建议先在工程副本验证，完整边界见 [当前状态与边界](#当前状态与边界)。
 
 ## 先看一块板
 
@@ -272,7 +272,7 @@ py -3.12 run_tests.py
 
 ## 多模型厂商实测记录
 
-已固定 555 呼吸灯板语义任务 `555-v1`，**已测 1/6 家，通过 0/6 家**。使用同一份 21 器件、15 个有名网络的完整摘要。先预检，再指定一家实测。示例中的 `$board` 为本地 555 工程路径。CLI 从进程环境读取密钥。
+已固定 555 呼吸灯板语义任务 `555-v1`，**已测 1/6 家，通过 1/6 家（DeepSeek，Batch 2 5/5）**。使用同一份 21 器件、15 个有名网络的完整摘要。先预检，再指定一家实测。示例中的 `$board` 为本地 555 工程路径。CLI 从进程环境读取密钥。
 
 ```powershell
 py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --dry-run
@@ -288,7 +288,7 @@ py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepse
 
 | 厂商 | 单厂商参数 | 密钥环境变量 | 实测 |
 | --- | --- | --- | --- |
-| DeepSeek | `--provider deepseek` | `DEEPSEEK_API_KEY` | Batch 1（2026-12-22）：`deepseek-flash`，传输成功，字段未通过，4/5（线宽多出 GND）；Batch 2（提示词已明示不含地网）待复测 |
+| DeepSeek | `--provider deepseek` | `DEEPSEEK_API_KEY` | Batch 1（2026-12-22）：`deepseek-flash`，传输成功，字段未通过，4/5（线宽多出 GND）；Batch 2（提示词已明示不含地网）：`deepseek-flash`，10.702s，字段有效，5/5，DSH 复核通过 |
 | Google | `--provider google` | `GEMINI_API_KEY` | 待测 |
 | 通义千问 | `--provider qwen` | `DASHSCOPE_API_KEY` | 待测 |
 | 智谱 AI | `--provider zhipu` | `ZHIPU_API_KEY` | 待测 |
