@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package
+        run: python -m pip install --upgrade pip && python -m pip install -e .
+
+      - name: Run unit tests and Golden benchmark
+        run: python run_tests.py
+
+      - name: Verify README 3-minute offline demo
+        shell: pwsh
+        run: |
+          $demo = Join-Path $env:RUNNER_TEMP "zhuomo_ci_demo"
+          python -c "from pathlib import Path; from tests.golden.generator import GoldenSpec, create_synthetic_eprj3; print(create_synthetic_eprj3(Path(r'$demo'), GoldenSpec(name='demo', defects=[{'type':'silkscreen_overlap'},{'type':'via_to_edge','clearance_mm':0.2},{'type':'dangling_net'}])))"
+          $html = Join-Path $env:RUNNER_TEMP "ci_check.html"
+          python -m zhuomo check "$demo" --static-only --offline-supply --no-doctor --html "$html"
+          if (-not (Test-Path $html) -or (Get-Item $html).Length -lt 1000) { throw "HTML report missing or empty" }
+          python -m zhuomo fix "$demo" --offline-supply --no-drc

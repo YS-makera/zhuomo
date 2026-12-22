@@ -28,6 +28,8 @@ Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall
 
 ## 已完成
 
+**2026-12-22 21:28 主仓门面升级、GitHub Actions CI 与评审快速核验入口（未改 `.py`，Batch 2 哈希不变）**。新增 `.github/workflows/ci.yml`（`windows-latest` Python 3.12 自动跑 `run_tests.py` 与 README 3 分钟离线演示）、`docs/评审快速核验入口.md`、`docs/assets/html-diff-555.png` 与 `docs/assets/html-review-555.png`（由 555 离线 HTML 交互报告实拍生成，无本机路径泄露）；更新 `README.md` 撤掉 `Pre-alpha` 劝退标签、改为诚实 Public Beta 状态卡，首屏嵌入双图与 CI/测试徽章并链接评审核验入口。实测 `169 tests OK` + Golden `12/15/0/0`、`ci.yml` YAML 解析通过、本地 CI 离线演示 `check/fix` 均 `exit 0`（HTML 10,559 B）、Batch 2 三项哈希（`39b67e10…`/`716ee99d…`/`192e8ef7…`）全部保持一致。
+
 **2026-12-22 21:17 阶段四 555 首测与 Batch 2 修复复审（通过）**。169 测试 OK、Golden 12/15/0/0；离线 dry-run 的 source/prompt/summary 哈希与 Batch 2 表一致（39b67e10…/716ee99d…/192e8ef7…）；555 摘要 21 器件 15 网，电源轨只 VBUS/VBAT；提示词新增地网契约且不泄题、判分未放宽；回放/预检 `ok=false`、通过数仍 0/6。路线判断：补契约 + 另起 Batch 2 正确。提醒：默认模型仍为 `deepseek-chat`（官方现列 `deepseek-flash`/`deepseek-v4-pro`）、rails 严格键集、`dropped_count>0` 即字段判否、16 号榜单为估算。详见学习仓 `17-阶段四首测与Batch2提示词修复复审.md`。
 
 **2026-12-22 阶段 4 Batch 2 提示词契约明确**。`src/zhuomo/ai/semantic.py` 的 `SEMANTIC_PROMPT` 第 3 条明确规定 `power_rail_min_width_mm` 仅列正/负供电电源轨、不包含 `GND`/`VSS` 等地网（地网铺铜或回流建议写入 `notes`），未改动 `benchmark.py` 五项判分标准；`tests/test_provider_benchmark.py` 新增提示词地网契约与不泄题断言测试。169 项单测与 Golden 12/15/0/0 全绿。新批次哈希：`source_sha256=39b67e10...`、`prompt_sha256=716ee99d...`、`summary_sha256=192e8ef7...`（摘要未变）。保留 Batch 1 的 DeepSeek `4/5` 原始记录，Batch 2 尚无厂商实测（0/6 通过）。
