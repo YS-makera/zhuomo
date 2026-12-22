@@ -5,7 +5,7 @@
 > ⚠️ **开发中（Pre-alpha），功能未完成。当前版本仅供比赛评审查看进度，按现状下载安装可能得不到预期结果。**
 >
 > **已经能用**：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、Agent Skill（支持 `summary` + `--semantic` 零配置宿主 Agent 语义接入）、立创/嘉立创 SMT 实时查料（含 LCSC 详情兜底与自动熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
-> **实测进度**　[三块开源广场工程对照](#开源广场真实工程实测对照)已完成首轮、三轮几何修复复测及遗留项人工工程复核（线宽基准 687 段，召回 37.7% → 96.2%）；[阶段四固定任务](#多模型厂商实测记录)已完成离线预检，厂商 API 实测待补。
+> **实测进度**　[三块开源广场工程对照](#开源广场真实工程实测对照)已完成首轮、三轮几何修复复测及遗留项人工工程复核（线宽基准 687 段，召回 37.7% → 96.2%）；[阶段四固定任务](#多模型厂商实测记录)已完成 DeepSeek 首测，字段校验未通过，任务 4/5。
 > **原生 DRC** 需要嘉立创 EDA 专业版 4.1.93+ 的 `checkDetailed`。已在 4.1.128 的 555 临时副本上复核丝印、板框、过孔、孤立走线、料号补填和回滚。
 > 详细边界见下方「当前状态：Pre-alpha」；想先确认能跑通，按「3 分钟验证」三步走。
 
@@ -262,13 +262,13 @@ py -3.12 run_tests.py
 
 ## 多模型厂商实测记录
 
-已固定 555 呼吸灯板语义任务 `555-v1`，**真实厂商通过 0/6**。使用同一份 21 器件、15 个有名网络的完整摘要。先预检，再指定一家实测。示例中的 `$board` 为本地 555 工程路径。CLI 从进程环境读取密钥。
+已固定 555 呼吸灯板语义任务 `555-v1`，**已测 1/6 家，通过 0/6 家**。使用同一份 21 器件、15 个有名网络的完整摘要。先预检，再指定一家实测。示例中的 `$board` 为本地 555 工程路径。CLI 从进程环境读取密钥。
 
 ```powershell
 py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --dry-run
 py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --replay ./answers.json
 # 下一条会将工程摘要发送给指定厂商并消耗 API 额度
-py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepseek --json
+py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepseek --model deepseek-flash --json
 ```
 
 - `--dry-run` 不发请求，退出码 0 表示输入匹配。离线 `--replay` 读取语义 JSON 对象。两者均不生成厂商实测记录。
@@ -278,7 +278,7 @@ py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepse
 
 | 厂商 | 单厂商参数 | 密钥环境变量 | 实测 |
 | --- | --- | --- | --- |
-| DeepSeek | `--provider deepseek` | `DEEPSEEK_API_KEY` | 待测 |
+| DeepSeek | `--provider deepseek` | `DEEPSEEK_API_KEY` | 2026-12-22，`deepseek-flash`，传输成功，字段未通过，4/5（线宽多出 GND） |
 | Google | `--provider google` | `GEMINI_API_KEY` | 待测 |
 | 通义千问 | `--provider qwen` | `DASHSCOPE_API_KEY` | 待测 |
 | 智谱 AI | `--provider zhipu` | `ZHIPU_API_KEY` | 待测 |
