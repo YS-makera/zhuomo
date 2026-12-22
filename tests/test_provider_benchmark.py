@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from zhuomo.ai import benchmark
 from zhuomo.ai.providers import verify_provider
+from zhuomo.ai.semantic import SEMANTIC_PROMPT
 from zhuomo.cli import main
 
 
@@ -145,3 +146,12 @@ class ProviderBenchmarkTests(unittest.TestCase):
         self.assertFalse(row["transport_ok"])
         self.assertIn("401", row["error"])
         self.assertNotIn("dummy-one", Path(row["saved_to"]).read_text(encoding="utf8"))
+
+    def test_semantic_prompt_excludes_ground_nets_without_leaking_benchmark_answers(self):
+        self.assertIn("GND", SEMANTIC_PROMPT)
+        self.assertIn("notes", SEMANTIC_PROMPT)
+        for token in ("VBUS", "VBAT", "C1", "C5", "U1", "U2"):
+            self.assertNotIn(token, SEMANTIC_PROMPT)
+        with_gnd = answer()
+        with_gnd["power_rail_min_width_mm"]["GND"] = 0.8
+        self.assertFalse(benchmark.score_555(with_gnd)["passed"])

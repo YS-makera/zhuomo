@@ -16,7 +16,7 @@ SEMANTIC_PROMPT = (
     "你是资深硬件 PCB 审查工程师。请阅读电路器件与网络摘要，输出严格 JSON 对象（不要输出多余解释）：\n"
     '1. "critical_nets": 字符串数组，仅列出高速/时钟/差分/射频等需要完整参考地平面的关键网络。\n'
     '2. "decoupling_pairs": 数组，每项包含 capacitor、target、power_net、target_pin（字符串脚号）、reason。按 pins 核对供电脚，排除定时、耦合、晶振负载和使能脚，无法判断时在 notes 说明。\n'
-    '3. "power_rail_min_width_mm": 对象 {电源网络名: 建议最小线宽(mm)}，结合下游负载芯片合理估算（如小电流控制 0.25mm，主控/驱动 0.5~1.0mm）。\n'
+    '3. "power_rail_min_width_mm": 对象 {非地电源网络名: 建议最小线宽(mm)}，仅列正/负供电电源轨，不要包含 GND/VSS 等地网（地网铺铜或回流建议写入 notes），结合下游负载芯片合理估算（如小电流控制 0.25mm，主控/驱动 0.5~1.0mm）。\n'
     '4. "notes": 简短说明数组。'
 )
 
