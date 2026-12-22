@@ -256,7 +256,7 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板与 555 临时副本（EDA 4.1.128 原生 DRC）均已覆盖全部 5 类：丝印（1→0，DRC 0→0）、板框（0.508 mm POLY 补齐，DRC 0→0）、过孔（S2 同网过孔/焊盘断连拦截 + 安全对照 1→0，DRC 0→0）、孤立走线（1→0，DRC 0→0 + 异常回滚）、料号补填（未确认退让 + `R1=C23186` 1→0，无新增 DRC） | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（168 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（169 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 已完成首轮、三轮几何复测及遗留项人工工程复核；误报仅按指定网络线宽基准统计 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 待配置 API Key 后实测 | `zhuomo providers --verify <proj>` |
 
@@ -278,7 +278,7 @@ py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepse
 
 | 厂商 | 单厂商参数 | 密钥环境变量 | 实测 |
 | --- | --- | --- | --- |
-| DeepSeek | `--provider deepseek` | `DEEPSEEK_API_KEY` | 2026-12-22，`deepseek-flash`，传输成功，字段未通过，4/5（线宽多出 GND） |
+| DeepSeek | `--provider deepseek` | `DEEPSEEK_API_KEY` | Batch 1（2026-12-22）：`deepseek-flash`，传输成功，字段未通过，4/5（线宽多出 GND）；Batch 2（提示词已明示不含地网）待复测 |
 | Google | `--provider google` | `GEMINI_API_KEY` | 待测 |
 | 通义千问 | `--provider qwen` | `DASHSCOPE_API_KEY` | 待测 |
 | 智谱 AI | `--provider zhipu` | `ZHIPU_API_KEY` | 待测 |

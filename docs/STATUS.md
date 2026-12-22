@@ -20,13 +20,17 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 168 tests ... OK
+Ran 169 tests ... OK
 Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
 以本页 2026-12-22 实测为当前基线，覆盖原 35 项和 10 个用例。交互报告入口为 check --html。providers 默认只验证字段与连接。加 `--benchmark 555` 可核对五项预标注，仍需单独人工复核。
 
 ## 已完成
+
+**2026-12-22 21:17 阶段四 555 首测与 Batch 2 修复复审（通过）**。169 测试 OK、Golden 12/15/0/0；离线 dry-run 的 source/prompt/summary 哈希与 Batch 2 表一致（39b67e10…/716ee99d…/192e8ef7…）；555 摘要 21 器件 15 网，电源轨只 VBUS/VBAT；提示词新增地网契约且不泄题、判分未放宽；回放/预检 `ok=false`、通过数仍 0/6。路线判断：补契约 + 另起 Batch 2 正确。提醒：默认模型仍为 `deepseek-chat`（官方现列 `deepseek-flash`/`deepseek-v4-pro`）、rails 严格键集、`dropped_count>0` 即字段判否、16 号榜单为估算。详见学习仓 `17-阶段四首测与Batch2提示词修复复审.md`。
+
+**2026-12-22 阶段 4 Batch 2 提示词契约明确**。`src/zhuomo/ai/semantic.py` 的 `SEMANTIC_PROMPT` 第 3 条明确规定 `power_rail_min_width_mm` 仅列正/负供电电源轨、不包含 `GND`/`VSS` 等地网（地网铺铜或回流建议写入 `notes`），未改动 `benchmark.py` 五项判分标准；`tests/test_provider_benchmark.py` 新增提示词地网契约与不泄题断言测试。169 项单测与 Golden 12/15/0/0 全绿。新批次哈希：`source_sha256=39b67e10...`、`prompt_sha256=716ee99d...`、`summary_sha256=192e8ef7...`（摘要未变）。保留 Batch 1 的 DeepSeek `4/5` 原始记录，Batch 2 尚无厂商实测（0/6 通过）。
 
 **2026-12-22 DeepSeek 555-v1 首测**。实测 1/6 家，通过 0/6 家。用户实测请求与返回均为 deepseek-flash，18.827 秒。C1、C5 脚号正确，C2 待核不扣分。VBUS、VBAT 均返回 0.6 mm，同时返回 GND 0.8 mm，触发字段过滤和第五项失分。截图答案离线对照只移除该键后 4/5 → 5/5，不改变真实首测结论。
 
@@ -104,7 +108,7 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 
 ## 下一步（按优先级）
 
-1. **阶段 4 多模型厂商兼容性实测**：DeepSeek 首测 4/5。下一批可统一明确地网建议写入 notes，保持原判分标准，记录新提示词哈希并重新实测。分批统计，固定输入回放不算厂商通过。
+1. **阶段 4 多模型厂商兼容性实测（Batch 2）**：`SEMANTIC_PROMPT` 已明确不包含地网且原五项判分不变（新提示词哈希 `716ee99d...`）。接下来按 Batch 2 同一源码与提示词复测 DeepSeek 并依次跑通其余 5 家（Google / 通义千问 / 智谱 / 月之暗面 / MiniMax），逐家人工复核并分批统计。
 2. **阶段 5 社区试用与演示视频**：在干净环境按 README 复现并开放试用收集反馈；录 5~8 分钟演示视频（终端可见，含阻塞跳过与 DRC 恶化逐字节回滚，带 `#嘉立创EDA AI生态热身赛`）。
 3. **S1 可选优化（低优先）**：当前保留 `geometry_suspect` 铺铜全局保守跳过策略，仅在边界可信时再考虑按距离缩小阻断范围。
 
