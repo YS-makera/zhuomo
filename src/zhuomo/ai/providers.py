@@ -14,6 +14,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from zhuomo import __version__
+from zhuomo.ai import benchmark
+
 
 @dataclass(frozen=True)
 class ProviderSpec:
@@ -115,12 +118,16 @@ class OpenAICompatClient:
         else:
             self.api_key = os.environ.get(self.spec.env_var, "")
         self.timeout_seconds = timeout_seconds
+        self.transport_ok = False
+        self.returned_model: str | None = None
 
     @property
     def is_configured(self) -> bool:
         return bool(self.api_key.strip()) or self._has_custom_base_url
 
     def chat_json(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> dict[str, Any]:
+        self.transport_ok = False
+        self.returned_model = None
         if not self.is_configured:
             raise ProviderError(f"未配置 {self.spec.env_var}，无法调用 {self.spec.display_name}")
 
@@ -144,16 +151,21 @@ class OpenAICompatClient:
         )
         try:
             with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
-                raw = resp.read().decode("utf-8")
+                raw = resp.read()
+                self.transport_ok = True
         except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")[:300]
-            raise ProviderError(f"{self.spec.display_name} HTTP {exc.code}: {err_body}") from exc
+            # 服务端错误正文可能回显鉴权信息，不写入本地证据。
+            raise ProviderError(f"{self.spec.display_name} HTTP {exc.code}") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise ProviderError(f"{self.spec.display_name} 请求失败: {exc}") from exc
 
         try:
             data = json.loads(raw)
+            if isinstance(data, dict) and isinstance(data.get("model"), str):
+                self.returned_model = data["model"]
             content = data["choices"][0]["message"]["content"]
+            if not isinstance(content, str):
+                raise ValueError("缺少文本响应")
             return extract_json_object(content)
         except (KeyError, IndexError, TypeError, json.JSONDecodeError, ValueError) as exc:
             raise ProviderError(f"{self.spec.display_name} 返回内容解析失败: {exc}") from exc
@@ -171,50 +183,87 @@ def list_providers_status() -> list[dict[str, Any]]:
 
 
 def verify_provider(
-    provider_id: str,
+    provider_id: str | None,
     summary_payload: dict[str, Any],
     output_dir: Path | None = None,
+    *,
+    model: str | None = None,
+    task: str | None = None,
+    dry_run: bool = False,
+    replay: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run semantic annotation verification against one provider and save evidence JSON."""
-    client = OpenAICompatClient(provider_id=provider_id)
-    t0 = time.monotonic()
+    """Run one provider, or inspect the benchmark offline without producing live evidence."""
+    from zhuomo.ai.semantic import SEMANTIC_PROMPT, validate_semantic_payload
+
+    if task not in (None, "555"):
+        raise ValueError("未知验证任务")
+    if replay is not None and (dry_run or not task or provider_id is not None):
+        raise ValueError("离线回放需指定任务且不能指定厂商或预检")
+    if replay is None and provider_id is None:
+        raise ValueError("缺少待验证厂商")
+    client = OpenAICompatClient(provider_id=provider_id, model=model) if provider_id else None
     record: dict[str, Any] = {
+        "mode": "replay" if replay is not None else "dry_run" if dry_run else "skipped",
+        "benchmark": "555-v1" if task else None,
         "provider": provider_id,
-        "display_name": client.spec.display_name,
-        "model": client.model,
-        "timestamp": datetime.now().isoformat(timespec="seconds"),
-        "configured": client.is_configured,
+        "display_name": client.spec.display_name if client else "离线回放",
+        "model": client.model if client else None,
+        "returned_model": None,
+        "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "configured": bool(client and client.is_configured),
         "ok": False,
         "transport_ok": False,
-        "scope": "语义接口与字段校验，未评判电路结论正确性",
-        "summary_sha256": hashlib.sha256(json.dumps(summary_payload, sort_keys=True).encode()).hexdigest(),
+        "validation_ok": False,
+        "scope": "555-v1 预标注核对，仍需人工复核" if task else "语义接口与字段校验，未评判电路结论正确性",
+        "version": __version__,
+        "source_sha256": benchmark.source_digest(),
+        "summary_sha256": benchmark.summary_digest(summary_payload),
+        "prompt_sha256": hashlib.sha256(SEMANTIC_PROMPT.encode()).hexdigest(),
     }
-    if not client.is_configured:
+    if task and record["summary_sha256"] != benchmark.SUMMARY_555:
+        record["error"] = "工程摘要与 555-v1 不符，未调用厂商"
+        return record
+    if dry_run:
+        return record
+    if client and not client.is_configured:
         record["error"] = f"Missing {client.spec.env_var}"
         return record
 
-    from zhuomo.ai.semantic import SEMANTIC_PROMPT, validate_semantic_payload
-
+    t0 = time.monotonic()
     try:
-        res = client.chat_json(SEMANTIC_PROMPT, json.dumps(summary_payload, ensure_ascii=False))
-        record["transport_ok"] = True
+        if replay is not None:
+            res = replay
+        else:
+            assert client is not None
+            record["mode"] = "live"
+            res = client.chat_json(SEMANTIC_PROMPT, json.dumps(summary_payload, ensure_ascii=False))
+            record["transport_ok"] = True
+        record["response"] = res
+        if task:
+            record["task"] = benchmark.score_555(res)
         refs = {c["designator"] for c in summary_payload["components"]}
         ctx = validate_semantic_payload(res, set(summary_payload["nets"]), refs, summary=summary_payload)
-        record["ok"] = not (ctx.invalidated_fields or ctx.dropped_count or summary_payload.get("truncated"))
+        record["validation_ok"] = not (ctx.invalidated_fields or ctx.dropped_count or summary_payload.get("truncated"))
         record["validation"] = dict(notes=ctx.notes, review_items=ctx.review_items,
                                     truncated=bool(summary_payload.get("truncated")))
-        if not record["ok"]:
+        if not record["validation_ok"]:
             record["error"] = "语义校验未通过或摘要不完整"
-        record["duration_ms"] = int((time.monotonic() - t0) * 1000)
-        record["response"] = res
+        elif task and not record["task"]["passed"]:
+            record["error"] = "555 任务核对未通过"
+        elif client:
+            record["ok"] = True
     except ProviderError as exc:
-        record["duration_ms"] = int((time.monotonic() - t0) * 1000)
+        record["transport_ok"] = bool(client and client.transport_ok)
         record["error"] = str(exc)
+    record["duration_ms"] = int((time.monotonic() - t0) * 1000)
+    if client:
+        record["returned_model"] = client.returned_model
 
-    if output_dir is not None:
+    if client and output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         out_file = output_dir / f"{provider_id}_{ts}.json"
-        out_file.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+        with out_file.open("x", encoding="utf-8") as stream:
+            json.dump(record, stream, indent=2, ensure_ascii=False)
         record["saved_to"] = str(out_file)
     return record

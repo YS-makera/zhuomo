@@ -13,7 +13,7 @@ import yaml
 
 from zhuomo import __version__
 from zhuomo.ai.nl_config import generate_nl_override
-from zhuomo.ai.providers import OpenAICompatClient, ProviderError, list_providers_status, verify_provider
+from zhuomo.ai.providers import PROVIDER_REGISTRY, OpenAICompatClient, ProviderError, list_providers_status, verify_provider
 from zhuomo.ai.semantic import (
     annotate_circuit_with_ai,
     build_circuit_summary,
@@ -410,19 +410,60 @@ def _cmd_nl_config(args: argparse.Namespace) -> int:
 
 def _cmd_providers(args: argparse.Namespace) -> int:
     statuses = list_providers_status()
+    if args.provider:
+        statuses = [row for row in statuses if row["id"] == args.provider]
+    if args.model and not args.provider:
+        print("--model 须指定单一 --provider", file=sys.stderr)
+        return 2
+    if not args.verify and (args.model or args.benchmark or args.dry_run or args.replay is not None):
+        print("预检、模型选择和任务核对须指定 --verify 工程", file=sys.stderr)
+        return 2
     if args.verify:
+        replay = None
+        if args.replay is not None:
+            if args.provider or not args.benchmark:
+                print("--replay 须指定 --benchmark 且不能指定厂商", file=sys.stderr)
+                return 2
+            try:
+                replay = json.loads(Path(args.replay).read_text(encoding="utf-8-sig"))
+                if not isinstance(replay, dict):
+                    raise ValueError("需要语义 JSON 对象")
+            except (OSError, ValueError) as exc:
+                print(f"无法加载回放文件 {exc}", file=sys.stderr)
+                return 2
         snapshot = load_project_snapshot(args.verify)
         summary = build_circuit_summary(snapshot)
-        out_dir = Path("reports") / "provider_verification"
-        results = [verify_provider(row["id"], summary, output_dir=out_dir) for row in statuses]
+        if replay is not None:
+            results = [verify_provider(None, summary, task=args.benchmark, replay=replay)]
+        else:
+            out_dir = Path("reports") / "provider_verification"
+            results = [
+                verify_provider(row["id"], summary, output_dir=out_dir,
+                                model=args.model if args.provider else row["default_model"],
+                                task=args.benchmark, dry_run=args.dry_run)
+                for row in statuses
+            ]
         if args.json:
             print(json.dumps(results, indent=2, ensure_ascii=False))
         else:
-            print("| Provider | 名称 | 模型 | 状态 | 耗时 (ms) |")
-            print("| --- | --- | --- | --- | --- |")
+            print("| 厂商 | 请求模型 | 返回模型 | 配置 | 传输 | 字段 | 任务 | 说明 |")
+            print("| --- | --- | --- | --- | --- | --- | --- | --- |")
             for r in results:
-                st = "PASS" if r.get("ok") else f"SKIP/FAIL ({r.get('error', '')})"
-                print(f"| `{r['provider']}` | {r['display_name']} | `{r['model']}` | {st} | {r.get('duration_ms', '-')} |")
+                task = r.get("task")
+                checks = task["checks"] if task else {}
+                score = f"{sum(checks.values())}/{len(checks)}" if checks else "—"
+                label = r.get("error") or ("仅预检" if args.dry_run else r["scope"])
+                if r["mode"] == "replay":
+                    label = "仅回放，" + label
+                transport = "—" if r["mode"] != "live" or not r["configured"] else str(r["transport_ok"])
+                fields = str(r["validation_ok"]) if "validation" in r else "—"
+                print(f"| {r['display_name']} | {r['model'] or '—'} | {r['returned_model'] or '—'} "
+                      f"| {r['configured']} | {transport} | {fields} | {score} | {label} |")
+            for r in results:
+                if r.get("saved_to"):
+                    print(f"- {r['saved_to']}")
+        if args.dry_run or replay is not None:
+            return int(any("error" in row for row in results))
         return 0 if any(r["ok"] for r in results) else 1
 
     if args.json:
@@ -548,6 +589,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_prov = sub.add_parser("providers", help="查看 6 家模型厂商配置并在同一工程上执行兼容性实测")
     p_prov.add_argument("--verify", default=None, help="指定一个工程路径，跨已配置厂商运行验证并保存记录")
+    p_prov.add_argument("--provider", choices=sorted(PROVIDER_REGISTRY), help="仅检查指定厂商")
+    p_prov.add_argument("--model", help="为指定厂商选择请求模型")
+    p_prov.add_argument("--benchmark", choices=["555"], help="校验固定 555 摘要并对照预标注任务")
+    modes = p_prov.add_mutually_exclusive_group()
+    modes.add_argument("--dry-run", action="store_true", help="仅预检输入与配置，不联网、不留实测记录")
+    modes.add_argument("--replay", help="离线核对语义 JSON，不能计入厂商实测")
     p_prov.add_argument("--json", action="store_true", help="输出 JSON")
     p_prov.set_defaults(func=_cmd_providers)
 
