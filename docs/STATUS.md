@@ -30,6 +30,8 @@ Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall
 
 ## 已完成
 
+**2026-12-24 17:37 复核 Codex 模拟评委验收（通过）**。独立复现：合成板 check 3 条（MFG_SILKSCREEN_OVERLAP / MFG_VIA_TO_EDGE / ELEC_DANGLING_NET）→ 预览哈希不变 → `--apply` 后 3 项 applied、`untouched_verified=true`、复检 0 条；PCB SHA-256 `ed865e7ad4689535…`→`1dc35d06374ab73d…` 与 20 号记录一致；`blocked_by_track` 案例 skipped 且 PCB 不变；`run_tests.py` 169 OK；CI run 51543427572 `conclusion=success`、`head_sha=4d0fd8b7f5`。提醒：外部未参与开发试用者复验仍待；本会话仍无官方 `DASHSCOPE_API_KEY` 与各厂官方 Key；20 号列出的 3 个 P1 代码项等 Batch 2 收口后处理。已推送 `dffa09c`。
+
 **2026-12-24 16:13 采纳 Antigravity 对网关补充测试的方向审查**。认可纠偏：① 停止经百炼 Token Plan 网关继续向 `reports/provider_verification/` 刷模型（官方通过数仍 1/6，网关调用对通过数贡献为 0）；② 网关 JSON 含 `provider=zhipu/qwen/…, ok=true` 但无 `endpoint`/`timeout` 字段，已在学习仓 `docs/phase4_555.md` 该节加「证据隔离」说明，并从 README 删掉不可复现的网关说明段；③ Batch 2 官方实测收口前不改 `.py`（`--timeout`/`endpoint` 留待后补，避免改 `source_sha256` 开 Batch 3）；④ 本会话环境、用户/机器环境变量与 DSH 凭据里都没有官方 `DASHSCOPE_API_KEY`（只有 Token Plan 网关 key），官方通义新模型复测需用户注入官方 Key。
 
 **2026-12-24 16:06 继续测试：网关第二批 + DeepSeek 官方另测**。网关补充（非官方 API，不计通过数）：`qwen3.8-max` 默认 60s 读超时失败、放宽到 180s 后 **5/5**（165.469s）；`glm-5.3-prime` **5/5**（45.062s）；`kimi-k3`、`kimi/kimi-k3.1-pro`、`MiniMax/MiniMax-M2.1` 等 HTTP 400。DeepSeek 官方 API 同厂另测 `deepseek-v4-pro` **5/5**（228.157s，`VBUS/VBAT 0.6mm`，记录 `reports/provider_verification/deepseek_20261224_160427_694015.json`）。观察：`OpenAICompatClient` 默认 60 秒读超时会截断思考型模型，建议加可配置 `--timeout`。官方口径仍为已测 2/6 家、通过 1/6 家。明细见学习仓 `docs/phase4_555.md`。
