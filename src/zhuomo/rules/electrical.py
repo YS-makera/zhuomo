@@ -70,36 +70,35 @@ def _matches_any(text: str, compiled: list[re.Pattern[str]]) -> bool:
     return any(p.search(text) for p in compiled)
 
 
+WIDTH_TOLERANCE_MM = 1e-4
+
+
+def power_tracks(snapshot: BoardSnapshot, rule_cfg: dict[str, Any], semantic: SemanticContext):
+    """Yield all eligible tracks, including those above the current threshold."""
+    default = float(rule_cfg.get("default_min_width_mm", 0.50))
+    patterns = _compile_patterns(list(rule_cfg.get("power_net_patterns", [])))
+    rails = {k.upper(): float(v) for k, v in semantic.power_rail_min_width_mm.items()}
+    for trk in snapshot.tracks:
+        net = trk.net_name.strip()
+        if not net:
+            continue
+        if net.upper() in rails:
+            yield trk, net, rails[net.upper()], semantic.source if semantic.is_model_driven else "static"
+        elif _matches_any(net, patterns):
+            yield trk, net, default, "static_fallback" if semantic.is_model_driven else "static"
+
+
 class PowerTraceWidthRule(BaseRule):
     rule_id = "ELEC_POWER_TRACE_WIDTH"
     category = "electrical"
 
     def check(self, snapshot: BoardSnapshot, rule_cfg: dict[str, Any], semantic: SemanticContext) -> list[Finding]:
-        default_min_w = float(rule_cfg.get("default_min_width_mm", 0.50))
-        patterns = _compile_patterns(list(rule_cfg.get("power_net_patterns", [])))
-        ai_rails = {k.upper(): float(v) for k, v in semantic.power_rail_min_width_mm.items()}
-
         findings: list[Finding] = []
-        for trk in snapshot.tracks:
-            net = trk.net_name.strip()
-            if not net:
-                continue
-            net_upper = net.upper()
-            if net_upper in ai_rails:
-                req_w = ai_rails[net_upper]
-                source = semantic.source if semantic.is_model_driven else "static"
-            elif semantic.is_model_driven and ai_rails:
-                if not _matches_any(net, patterns):
-                    continue
-                req_w = default_min_w
-                source = "static_fallback"
-            elif _matches_any(net, patterns):
-                req_w = default_min_w
-                source = "static_fallback" if semantic.is_model_driven else "static"
-            else:
-                continue
-
-            if trk.width_mm < req_w - 1e-4:
+        for trk, net, req_w, source in power_tracks(snapshot, rule_cfg, semantic):
+            if net in semantic.reviewed_widths_mm:
+                req_w = semantic.reviewed_widths_mm[net]
+                source = "review"
+            if trk.width_mm < req_w - WIDTH_TOLERANCE_MM:
                 mid_x, mid_y = _track_midpoint(trk)
                 findings.append(
                     Finding(

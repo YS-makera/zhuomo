@@ -61,7 +61,8 @@ description: "琢磨 Zhuomo：面向嘉立创 EDA 专业版（lceda-pro CLI + .e
    兼容旧映射 `{"C5":"U1"}`。优先给出脚号与理由，排除定时、耦合、使能、复位和晶振负载。C 编号电容与 U/IC 编号芯片须有共用非地供电网。电池端滤波、缺脚名、用途不明要列出不确定性。关键网络排除电源与地。只有核实没有候选时才明确给空数组或空映射。无法完成判断时说明局限并保留静态对照。
 3. 用 `--semantic -` 从标准输入传 UTF-8 JSON，或用系统临时目录新建唯一名称的 UTF-8 文件。不要覆盖现有文件。
 4. 执行 `zhuomo check <工程路径> --semantic <文件路径或-> --json`。可加 `--html check.html`，离线查板用 `--offline-supply` 并说明未核库存。核对 `semantic_source`、`semantic_degraded`、`semantic_context.pair_evidence` 和顶层 `review_items`。解释未采纳的输入、估算和仅静态或仅语义的差异。距离是焊盘中心直线距离，不能代替走线分析。即使 `findings` 为空，也须转述待复核项。
-5. 完成后仅清理本次创建的临时语义文件，保留用户提供的输入和要求生成的报告。
+5. 若用户要复核电源线宽，初检使用 `--offline-supply --html report.html`，将宿主语义作为可复用的 `labels.json` 交付。用户从“线宽复核”导出决定后，执行 `zhuomo check <工程路径> --semantic labels.json --review review.json --html reviewed.html --json`，保持原配置和规则范围，使用新的输出文件名。根据 `width_review.networks` 对照原建议、人工决定与复检值，待复核保留原阈值。不得将预览或告警减少描述为 PCB 修复。
+6. 完成后仅清理本次创建的临时语义文件，保留用户提供的输入、复检需要的语义文件和要求生成的报告。
 
 ## 4. 安全红线（禁止越界）
 

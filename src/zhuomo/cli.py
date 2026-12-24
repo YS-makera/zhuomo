@@ -18,7 +18,7 @@ from zhuomo.ai.semantic import (
     annotate_circuit_with_ai,
     build_circuit_summary,
     build_static_semantic_context,
-    load_semantic_payload,
+    load_semantic_input,
 )
 from zhuomo.eda.cli_bridge import LcedaCliBridge, LcedaCliError
 from zhuomo.eda.eprj3_parser import load_project_snapshot
@@ -282,6 +282,26 @@ def _cmd_summary(args: argparse.Namespace) -> int:
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
+    from zhuomo.width_review import prepare_width_review
+
+    if args.review is not None:
+        if not args.review or (args.semantic is None and not args.static_only):
+            raise SystemExit("--review 需配合原 --semantic 文件或 --static-only，不能重新请求模型")
+        if args.provider or args.base_url or args.model:
+            raise SystemExit("--review 不接受在线模型参数")
+        # 复核不发起新的模型、查料或本机 EDA 请求。
+        args.offline_supply = args.no_doctor = True
+
+    inputs = [Path(f).resolve() for f in (args.semantic, args.review, args.config) if f and f != "-"]
+    for filename in (args.output, args.html):
+        if filename:
+            path = Path(filename).resolve()
+            if args.review and path.exists():
+                raise SystemExit("复检输出文件已存在，请另选文件名以保留原报告")
+            if (path.suffix.lower() in {".eprj3", ".epcb2", ".esch2"} or path in inputs
+                    or (path.exists() and path.stat().st_nlink > 1)):
+                raise SystemExit("输出路径不得覆盖工程文件、输入文件或多重硬链接")
+
     if args.timeout is not None:
         if args.timeout < 1:
             print("--timeout 必须为正整数（秒）", file=sys.stderr)
@@ -312,9 +332,11 @@ def _cmd_check(args: argparse.Namespace) -> int:
     if not getattr(args, "no_doctor", False):
         _emit_env_preflight(getattr(args, "lceda_path", None))
 
+    client: OpenAICompatClient | None = None
+    raw_semantic = None
     if semantic_arg is not None:
         try:
-            semantic = load_semantic_payload(semantic_arg, snapshot)
+            semantic, raw_semantic = load_semantic_input(semantic_arg, snapshot)
         except (ValueError, OSError) as exc:
             raise SystemExit(f"加载 --semantic 失败: {exc}") from exc
         if any(p["configured"] for p in list_providers_status()):
@@ -329,7 +351,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         use_ai = bool(args.provider or base_url or model or cfg.get("ai", {}).get("enabled_by_default", True))
         if use_ai:
             try:
-                client: OpenAICompatClient | None = OpenAICompatClient(
+                client = OpenAICompatClient(
                     provider_id=args.provider,
                     model=model,
                     base_url=base_url,
@@ -337,13 +359,20 @@ def _cmd_check(args: argparse.Namespace) -> int:
                 )
             except ProviderError as exc:
                 raise SystemExit(f"模型配置错误: {exc}") from exc
-        else:
-            client = None
         semantic = annotate_circuit_with_ai(snapshot, cfg, client=client)
 
     only_rules = set(args.rules) if args.rules else None
+    try:
+        review = prepare_width_review(snapshot, cfg, semantic, only_rules, raw_semantic=raw_semantic,
+                                      static_only=args.static_only, review_path=args.review, client=client)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise SystemExit(f"线宽复核失败: {exc}") from exc
+    if review and args.review:
+        semantic.reviewed_widths_mm = {n["net"]: n["effective_mm"] for n in review["networks"]
+                                       if n["action"] != "pending"}
     engine = RuleEngine(cfg, supply_client=supply_client)
     report = engine.run(snapshot, semantic=semantic, only_rules=only_rules)
+    report.width_review = review
     if report.semantic_degraded and not args.static_only:
         print(f"语义降级提示: {report.semantic_degraded_reason}", file=sys.stderr)
     baseline = None
@@ -357,20 +386,27 @@ def _cmd_check(args: argparse.Namespace) -> int:
                                   only_rules=selected_electrical)
     if baseline is not None:
         for finding, state in report.compared_findings(baseline):
-            if state in ("仅静态", "仅语义"):
+            if state in ("仅静态", "仅语义", "仅复核"):
                 report.review_items.append(f"{state} · {finding.rule_id} · {finding.message}")
+    def write_report(path: Path, content: str) -> None:
+        try:
+            with path.open("x" if args.review else "w", encoding="utf-8") as stream:
+                stream.write(content)
+        except OSError as exc:
+            raise SystemExit(f"无法写入检查报告: {exc}") from exc
+
     if args.html:
         from zhuomo.reporting.html_report import render_html
 
         target = Path(args.html)
         if target.suffix.lower() != ".html" or (args.output and Path(args.output).resolve() == target.resolve()):
             raise SystemExit("--html 请指定独立的 .html 文件")
-        target.write_text(render_html(snapshot, report, baseline, args.offline_supply,
-                                      static_only=args.static_only), encoding="utf-8")
+        write_report(target, render_html(snapshot, report, baseline, args.offline_supply,
+                                         static_only=args.static_only))
     rendered = format_check_report(report, as_json=args.json)
 
     if args.output:
-        Path(args.output).write_text(rendered, encoding="utf-8")
+        write_report(Path(args.output), rendered)
     print(rendered)
     return 0
 
@@ -565,6 +601,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--static-only", action="store_true", help="仅使用纯静态规则，不调用 AI 语义标注")
     p_chk.add_argument("--semantic", default=None, metavar="FILE_OR_DASH", help="传入外部语义标注 JSON 文件路径或 '-' 从 stdin 读取（host-agent 零配置模式）")
     p_chk.add_argument("--offline-supply", action="store_true", help="跳过在线立创商城库存查询")
+    p_chk.add_argument("--review", metavar="FILE", help="用离线复核决定重算线宽，须保留原 --semantic 或 --static-only")
     p_chk.add_argument("--provider", default=None, help="指定 AI 模型厂商 ID")
     p_chk.add_argument("--base-url", default=None, help="自定义 OpenAI 兼容端点 Base URL，如 http://127.0.0.1:11434/v1")
     p_chk.add_argument("--model", default=None, help="覆盖默认模型名称")

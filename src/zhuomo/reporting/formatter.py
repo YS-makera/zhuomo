@@ -52,6 +52,15 @@ def format_check_report(report: CheckReport, as_json: bool = False) -> str:
         lines.append(summary_line)
     lines.append("")
 
+    if report.width_review and report.width_review["reviewed"]:
+        from zhuomo.width_review import ACTIONS
+
+        lines.append("## 电源线宽复核（只读）")
+        for net in report.width_review["networks"]:
+            lines.append(f"- {net['net']} · {ACTIONS[net['action']]} · "
+                         f"{net['original_mm']:g} → {net['effective_mm']:g} mm · "
+                         f"线宽告警 {net['original_count']} → {net['count']} 条")
+        lines.append("")
     if report.review_items:
         lines.append("## 需人工复核（不计入告警）")
         lines.extend(f"- {item}" for item in report.review_items)

@@ -268,6 +268,9 @@ class SemanticContext:
     pair_evidence: dict[str, dict[str, Any]] = field(default_factory=dict)
     review_items: list[str] = field(default_factory=list)
 
+    # Only populated by the local review validator, never by model input.
+    reviewed_widths_mm: dict[str, float] = field(default_factory=dict)
+
     def evidence_lines(self) -> list[str]:
         lines = []
         for cap, info in self.pair_evidence.items():
@@ -336,6 +339,8 @@ class CheckReport:
     semantic_degraded_reason: str = ""
     review_items: list[str] = field(default_factory=list)
 
+    width_review: dict[str, Any] | None = None
+
     def compared_findings(self, baseline: CheckReport | None):
         """Compare electrical instances without turning review items into findings."""
         def key(f):
@@ -346,7 +351,8 @@ class CheckReport:
         for f in self.findings:
             state = "当前"
             if baseline and f.category == "electrical":
-                state = "共同" if prior[key(f)] else "仅语义"
+                source = "仅复核" if f.metadata.get("eval_source") == "review" else "仅语义"
+                state = "共同" if prior[key(f)] else source
                 if prior[key(f)]:
                     prior[key(f)] -= 1
             yield f, state
@@ -369,6 +375,7 @@ class CheckReport:
             "review_items": self.review_items,
             "stats": self.stats,
             "semantic_context": self.semantic_context.to_dict(),
+            "width_review": self.width_review,
             "drc_summary": self.drc_summary,
             "findings": [f.to_dict() for f in self.findings],
         }

@@ -429,7 +429,11 @@ def validate_semantic_payload(
 
 
 def load_semantic_payload(source_arg: str, snapshot: BoardSnapshot) -> SemanticContext:
-    """Load and validate an external semantic JSON payload from a file path or `-` (stdin)."""
+    return load_semantic_input(source_arg, snapshot)[0]
+
+
+def load_semantic_input(source_arg: str, snapshot: BoardSnapshot) -> tuple[SemanticContext, dict[str, Any]]:
+    """Read once (including stdin) and keep the original object for review binding."""
     if source_arg == "-":
         raw_text = sys.stdin.read().removeprefix("\ufeff")
         origin = "标准输入 (-)"
@@ -457,7 +461,7 @@ def load_semantic_payload(source_arg: str, snapshot: BoardSnapshot) -> SemanticC
         known_designators={c.designator for c in snapshot.components},
         snapshot=snapshot,
         source="host-agent",
-    )
+    ), payload
 
 
 def annotate_circuit_with_ai(

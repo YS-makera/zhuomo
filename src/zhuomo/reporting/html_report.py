@@ -5,6 +5,7 @@ import json
 from html import escape
 
 from zhuomo.models import BoardSnapshot, CheckReport
+from zhuomo.reporting import width_panel
 
 
 def _board_svg(board):
@@ -51,23 +52,35 @@ def _board_svg(board):
 def render_html(board: BoardSnapshot, report: CheckReport, baseline: CheckReport | None, offline: bool,
                 *, static_only: bool = False) -> str:
     def row(f, state):
-        return dict(rule=f.rule_id, message=f.message, suggestion=f.suggestion, severity=f.severity,
+        kind = ""
+        if f.rule_id == "ELEC_POWER_TRACE_WIDTH":
+            kind = {"ai": "AI 线宽建议", "host-agent": "宿主线宽建议",
+                    "review": "人工复核", "static_fallback": "静态回退"}.get(f.metadata.get("eval_source"), "静态阈值")
+        elif f.rule_id.startswith("MFG_"):
+            kind = "制造规则"
+        return dict(rule=f.rule_id, kind=kind, message=f.message, suggestion=f.suggestion, severity=f.severity,
                     state=state, fixable=f.fixable, points=[[p.x_mm, -p.y_mm] for p in f.coordinates_mm])
 
     rows = [row(f, state) for f, state in report.compared_findings(baseline)]
-    rows.sort(key=lambda r: (r["state"] not in ("仅语义", "仅静态"),
+    rows.sort(key=lambda r: (r["state"] not in ("仅语义", "仅静态", "仅复核"),
                              {"error": 0, "warning": 1, "info": 2}.get(r["severity"], 3)))
     view, svg = _board_svg(board)
     data = dict(name=board.project_path.name, count=len(report.findings), parts=len(board.components),
-                layers=board.layer_count, mode=report.mode, offline=offline, rows=rows,
+                widthReview=report.width_review, layers=board.layer_count, mode=report.mode, offline=offline, rows=rows,
                 degraded=report.semantic_degraded and not static_only,
                 reason=report.semantic_degraded_reason, notes=report.semantic_context.notes or [],
                 reviews=list(report.review_items or []), evidence=report.semantic_context.evidence_lines(),
                 compared=baseline is not None, rules=report.stats.get("rules_executed", 0))
     payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
     # 先替换占位符、最后才插入板图/数据，避免位号里出现 "@DATA@" 时被二次替换放大文件
-    page = _PAGE.replace("@VIEW@", view).replace("@DATA@", payload)
-    return page.replace("@BOARD@", svg)
+    page = _PAGE.replace("@VIEW@", view)
+    if report.width_review:
+        page = (page.replace("</style>", width_panel.STYLE + "</style>")
+                .replace("<aside>", '<aside>' + width_panel.TABS + '<div id="records">')
+                .replace("</aside>", "</div>" + width_panel.PANEL + "</aside>")
+                .replace("</script>", width_panel.SCRIPT + "</script>"))
+    head, tail = page.split("@BOARD@", 1)
+    return head + svg + tail.replace("@DATA@", payload, 1)
 
 
 _PAGE = r"""<!doctype html>
@@ -116,7 +129,7 @@ summary{cursor:pointer;font-weight:bold}#notes{white-space:pre-wrap}#notes,#revi
 <nav><input type="search" id="search" placeholder="搜索位号、网络或规则" aria-label="搜索告警">
 <select id="filter" aria-label="筛选"><option value="">全部记录</option><option>差异</option><option>仅语义</option><option>仅静态</option><option>可预览修复</option><option>错误</option><option>警告</option><option>提示</option></select></nav>
 <div id="empty" role="status" hidden></div><div id="list"></div></aside></section>
-<details open><summary>检查依据与限制</summary><p id="notes"></p>
+<details open><summary>检查依据与限制</summary><b>语义识别与备注</b> · 仅供核对，备注可能包含未经验证的模型推测。<p id="notes"></p>
 <span class="muted">板图省略覆铜与部分图元，坐标以 EDA 为准。修复需另行预览和确认。告警差异未经人工判定，不能据此计算准确率。本报告未运行原生 DRC。</span></details>
 </main>
 <script>
@@ -127,15 +140,17 @@ const labels={warning:'警告',info:'提示',error:'错误'}, labelOf=s=>labels[
 const total=state=>data.rows.filter(r=>r.state===state).length;
 put('project',data.name);put('count',data.count+' 条当前告警');
 const source=({static:'静态规则',ai:'模型接口','host-agent':'宿主 Agent'})[data.mode]||data.mode;
-put('source',source+(data.degraded?' · 语义降级':''));
+put('source',source+(data.widthReview?.reviewed?' · 已导入复核':'')+(data.degraded?' · 语义降级':''));
 if(data.degraded){
  el('source').classList.add('warn');
  el('degradation').hidden=false;
  put('degradation',data.reason);
 }
 put('meta',data.parts+' 颗器件　/　'+data.layers+' 层　/　'+data.rules+' 条规则　/　'+(data.offline?'未联网查料':'已启用联网查料'));
-put('delta',data.compared?'电气对照　仅语义 '+total('仅语义')+'　仅静态 '+total('仅静态'):'无语义对照');
+put('delta',data.compared?'电气对照　仅语义 '+total('仅语义')+(total('仅复核')?'　仅复核 '+total('仅复核'):'')+'　仅静态 '+total('仅静态'):'无语义对照');
+if(total('仅复核'))el('filter').add(new Option('仅复核'));
 el('review').hidden=!data.reviews.length;
+if(data.reviews.length>3)el('review').open=false;
 put('reviewTitle','需人工复核 · '+data.reviews.length+' 项（不计入告警）');
 for(const item of data.reviews){
  const li=document.createElement('li');li.textContent=item;el('reviewList').append(li);
@@ -161,14 +176,14 @@ function select(r,scroll=false){
  const selectedRadius=Math.max(view[2],view[3])*.018;
  placeLabels(r?.points||[],selectedRadius*1.25+.5,view[1]);
  for(const [i,v] of visible.entries()){
-   const btn=el('list').children[i];btn.classList.toggle('active',r===v);
+   const btn=v.button||el('list').children[i];btn.classList.toggle('active',r===v);
    if(scroll&&r===v)btn.scrollIntoView({block:'nearest'});
    for(const [x,y] of v.points){
      const pin=document.createElementNS('http://www.w3.org/2000/svg','circle');
      const radius=v===r?selectedRadius:selectedRadius/2;
      for(const [key,value] of Object.entries({cx:x,cy:y,r:radius,stroke:v===r?'#ff7959':'#ffc581',
        fill:v===r?'#ff6549':'#faad52','fill-opacity':v===r ? 0.16:.35,'stroke-width':radius*.24,class:'pin'}))pin.setAttribute(key,value);
-     pin.onclick=()=>select(v,true);el('pins').append(pin);
+     pin.onclick=()=>{if(v.button){v.button.click();v.button.scrollIntoView({block:'nearest'})}else select(v,true)};el('pins').append(pin);
    }
  }
  put('rule',r?r.rule+(p?'　X '+p[0].toFixed(2)+'　Y '+(-p[1]).toFixed(2)+' mm':''):'');
@@ -195,7 +210,7 @@ function refresh(){
  el('search').disabled=el('filter').disabled=!data.rows.length;
  for(const [i,r] of visible.entries()){
    const b=document.createElement('button'), badge=document.createElement('span');
-    b.className='item '+r.severity;badge.textContent=String(i+1).padStart(2,'0')+'　'+labelOf(r.severity)+'　'+r.state+(r.fixable?'　可预览修复':'');
+    b.className='item '+r.severity;badge.textContent=String(i+1).padStart(2,'0')+'　'+labelOf(r.severity)+'　'+r.state+(r.kind?'　'+r.kind:'')+(r.fixable?'　可预览修复':'');
    b.append(badge,document.createElement('br'),r.message);
    b.onclick=()=>select(r);el('list').append(b);
  }
