@@ -130,7 +130,7 @@ $env:DEEPSEEK_API_KEY="your-key"
 
 ## 当前状态与边界
 
-已经实测可用的：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告、零配置 Agent Skill。当前处于公开测试期（阶段 4 六家厂商 Batch 2 实测进行中），对正式量产板执行 `--apply` 前建议先在工程副本试用。
+已经实测可用的：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告、零配置 Agent Skill。当前处于公开测试期（阶段 4 六家厂商 Batch 3 实测进行中），对正式量产板执行 `--apply` 前建议先在工程副本试用。
 
 **已知限制**
 
@@ -289,6 +289,7 @@ py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepse
 - `--dry-run` 不发请求，退出码 0 表示输入匹配。离线 `--replay` 读取语义 JSON 对象。两者均不生成厂商实测记录。
 - 实测可加 `--model` 选择该厂商的具体模型。不指定 `--provider` 时会尝试所有已配置厂商。省略 `--benchmark` 时只验证通用语义接口与字段。
 - 实测可加 `--timeout` 设单次请求读超时（秒，默认 60；思考型模型建议 180）；记录会写入 `endpoint` 与 `timeout_seconds`。月之暗面 `kimi-k3`/`kimi-k3.1-pro` 只接受 `temperature=1`，已按厂商内置。
+- `check` 的语义标注调用目前仍用 60 秒读超时（未提供 `--timeout`）；超时会降级为静态语义，输出里 `semantic_source=static`、`semantic_degraded=true`，演示时请核对这两个字段。
 - [五项预标注检查](src/zhuomo/ai/benchmark.py)逐项核对 C1 → U2.4 VBUS、C5 → U1.8 VBAT、无错误或重复配对、无高速关键网、VBUS 和 VBAT 的数值线宽。根据原始回答核对，排除程序推断脚号得分。C2 → U2.5 BAT 为可选项。线宽只查数值范围，仍需人工核实负载和理由。
 - 查看 `reports/provider_verification/` 下的本地记录。分开核对 `transport_ok`、`validation_ok`、`task.checks` 和人工结论。对照源码、提示词、摘要三项 SHA-256，记录请求模型、服务端返回模型与实测命令。缺少精确版本时注明待核。同厂商只计一次。
 
@@ -296,7 +297,7 @@ py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepse
 | --- | --- | --- | --- |
 | DeepSeek | `--provider deepseek` | `DEEPSEEK_API_KEY` | Batch 1（2026-12-22）：`deepseek-flash`，传输成功，字段未通过，4/5（线宽多出 GND）；Batch 2：`deepseek-flash`，10.702s，5/5 通过；**Batch 3（2026-12-24，`--timeout 180`）：`deepseek-flash` 14.266s，5/5 通过**；同厂另测 `deepseek-v4-pro` 5/5（228.157s，官方 API） |
 | Google | `--provider google` | `GEMINI_API_KEY` | 待测 |
-| 通义千问 | `--provider qwen` | `DASHSCOPE_API_KEY` | Batch 2（2026-12-24）：`qwen-plus` 12.862s，字段有效，4/5（误报 `CC1/CC2/TMR/CONT/OUT` 为高速网）；`qwen-max` 9.577s，字段未通过，1/5（`target_pin` 写 `"4,8"`/`"8,4"` 未排除 CE/RESET，线宽返回字符串 `"0.5"`），均未通过 |
+| 通义千问 | `--provider qwen` | `DASHSCOPE_API_KEY` | Batch 2（2026-12-24）：`qwen-plus` 12.062s，字段有效，4/5（误报 `CC1/CC2/TMR/CONT/OUT` 为高速网）；`qwen-max` 9.577s，字段未通过，1/5（`target_pin` 写 `"4,8"`/`"8,4"` 未排除 CE/RESET，线宽返回字符串 `"0.5"`），均未通过 |
 | 智谱 AI | `--provider zhipu` | `ZHIPU_API_KEY` | 待测 |
 | 月之暗面 | `--provider moonshot` | `MOONSHOT_API_KEY` | Batch 2 官方尝试：`kimi-k3.1-pro`/`kimi-k3` HTTP 400（`invalid temperature: only 1 is allowed`，工具固定 0.1 所致）；**Batch 3（2026-12-24，`--timeout 180`）：`kimi-k3.1-pro` 67.781s，5/5 通过**（VBUS/VBAT 各 0.8 mm） |
 | MiniMax | `--provider minimax` | `MINIMAX_API_KEY` | 待测 |

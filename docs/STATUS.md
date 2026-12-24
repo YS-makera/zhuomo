@@ -10,6 +10,8 @@
 
 ## 进度
 
+- 2026-12-24 Codex 复核 `1fbdd0d`。累计实测 3/6 家，其中 2 家达到五项要求。Batch 3 只测了 DeepSeek 和月之暗面，两份原始回答回放均 5/5。通义两次失败来自 Batch 2。演示时请核对 `semantic_source` 和 `semantic_degraded`，`providers --timeout` 只作用于验证命令。`check` 仍用 60 秒，模拟超时后返回静态结果并正常退出。待评估检查命令超时选项。
+
 - 2026-12-24 模拟评委验收。两次从公开仓库克隆 `4d0fd8b`，单测 169、Golden 12 均通过。离线合成板预览哈希未变，写后告警 3 → 0，阻塞跳过和注入回滚通过。[核验入口](评审快速核验入口.md)已区分安装与演示耗时，补齐虚拟环境和复检命令。待独立用户复验。Batch 2 收口后处理全部跳过时显示“仅预览”、空报告提示和 R1 标记遮字。
 
 - 阶段：阶段 4 多模型厂商兼容性实测。截止 2027-02-12，内控线 2027-01-25
@@ -29,6 +31,8 @@ Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall
 以本页 2026-12-22 实测为当前基线，覆盖原 35 项和 10 个用例。交互报告入口为 check --html。providers 默认只验证字段与连接。加 `--benchmark 555` 可核对五项预标注，仍需单独人工复核。
 
 ## 已完成
+
+**2026-12-24 18:11 按 Codex 复核修正 P2 文档问题**。`README.md` 的「Batch 2 实测进行中」改 Batch 3；`qwen-plus` 耗时由 12.862s 更正为记录里的 12.062s（学习仓 `docs/phase4_555.md` 两处同步）；README 增加 `check` 现用 60 秒读超时、超时降级 `semantic_source=static` 的说明；学习仓 19 号「沿用 Batch 2」改 Batch 3、`endpoint`/`timeout_seconds` 已落地说明；02/08 区分累计 3/6 家与当前 Batch 3 2 家。`check` 的 `--timeout` 与降级回归留到下一个代码批次（见「下一步」）。
 
 **2026-12-24 17:53 月之暗面官方实测与 Batch 3（已测 3/6、通过 2/6）**。月之暗面官方 API 的 `kimi-k3` / `kimi-k3.1-pro` 只接受 `temperature=1`（Batch 2 默认 0.1 返回 HTTP 400 `invalid temperature: only 1 is allowed`），思考型响应 76 秒也超过默认 60 秒读超时。改 `ProviderSpec.temperature`（仅 moonshot 设 1.0，其余 0.1 不变）、`chat_json` 按厂商默认、`verify_provider` 增 `timeout_seconds` 并写入记录 `endpoint`/`timeout_seconds`、`providers --verify` 增 `--timeout`（默认 60）后另起 Batch 3（`source_sha256=6ebeebb1…`，提示词 `716ee99d…` 与摘要 `192e8ef7…` 未变）：`kimi-k3.1-pro` 67.781s 5/5、`deepseek-flash` 14.266s 5/5，均 `ok=true`、字段有效，DSH 复核通过。`run_tests.py` 170 tests OK + Golden 12/15/0/0（新增 1 项温度/记录字段测试）。
 
@@ -133,6 +137,7 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 1. **阶段 4 多模型厂商兼容性实测（Batch 3）**：官方已测 3/6 家、通过 2/6 家（DeepSeek、月之暗面 `kimi-k3.1-pro` 5/5 通过；通义千问官方 `qwen-plus` 4/5、`qwen-max` 1/5 未通过）。Batch 3 已修月之暗面温度参数、`providers --timeout` 与记录 `endpoint`/`timeout_seconds`（`source_sha256=6ebeebb1…`，`prompt_sha256=716ee99d…` 未变）。下一步用各家官方 Key 跑通剩余 3 家（智谱 / MiniMax / Google），可选复测通义官方新模型；Batch 3 冻结期间不改 `.py`，除非再次发现必须修复的兼容问题。
 2. **阶段 5 社区试用与演示视频**：在干净环境按 README 复现并开放试用收集反馈；录 5~8 分钟演示视频（终端可见，含阻塞跳过与 DRC 恶化逐字节回滚，带 `#嘉立创EDA AI生态热身赛`）。
 3. **S1 可选优化（低优先）**：当前保留 `geometry_suspect` 铺铜全局保守跳过策略，仅在边界可信时再考虑按距离缩小阻断范围。
+4. **（P1，下一个代码批次）`check` 语义调用超时与 3 个 UI 项**：`check` 仍用 60 秒读超时（`cli.py:325`），超时降级为静态语义（`semantic_source=static`、`semantic_degraded=true`），演示时先核对这两个字段；下一次代码变更时评估给 `check` 加 `--timeout` 与降级回归，同时处理 20 号记录的 3 个 P1（全部跳过显示「仅预览」、空报告提示、R1 高亮遮字）。
 
 ## 已知坑
 
