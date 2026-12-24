@@ -295,8 +295,6 @@ py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepse
 | 月之暗面 | `--provider moonshot` | `MOONSHOT_API_KEY` | 待测 |
 | MiniMax | `--provider minimax` | `MINIMAX_API_KEY` | 待测 |
 
-> 补充（2026-12-24，**非厂商官方 API，不计通过家数**）：本机用阿里云百炼 Token Plan 网关（`maas.qianwenaiapi.com/compatible-mode/v1`）在进程内临时替换 base URL，同一 Batch 2 下 `qwen4-max`、`qwen3.8-max`（180s 超时放宽后）、`glm-5.4`、`glm-5.3-prime`、`kimi-k2.7-code` 均 5/5、字段有效；`kimi-k2.6` 4/5、`MiniMax-M2.5` 2/5，其余尝试的 id 多 HTTP 400。默认 60 秒读超时会截断思考型模型（`qwen3.8-max` 首次即超时）。明细见学习仓 `docs/phase4_555.md`「网关补充实测」。
-
 ## 开源广场真实工程实测对照
 
 2026-12-19，检查器 `cf9b0bf`（阶段三复审修复后），嘉立创 EDA 专业版 4.1.128（内电层面积另用 EDA 导出的 Gerber 读回核对）。取下列开源广场项目对应的固定版本源包，导入独立副本。第三板使用 mithro 镜像。宿主 Codex 根据工程摘要、原理图与连接关系提前给出标注。先跑全部静态组，再跑宿主组。两组均关闭联网查料与环境自检，前后核验工程 SHA-256。无外部厂商 API 调用。

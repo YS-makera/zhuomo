@@ -28,6 +28,8 @@ Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall
 
 ## 已完成
 
+**2026-12-24 16:13 采纳 Antigravity 对网关补充测试的方向审查**。认可纠偏：① 停止经百炼 Token Plan 网关继续向 `reports/provider_verification/` 刷模型（官方通过数仍 1/6，网关调用对通过数贡献为 0）；② 网关 JSON 含 `provider=zhipu/qwen/…, ok=true` 但无 `endpoint`/`timeout` 字段，已在学习仓 `docs/phase4_555.md` 该节加「证据隔离」说明，并从 README 删掉不可复现的网关说明段；③ Batch 2 官方实测收口前不改 `.py`（`--timeout`/`endpoint` 留待后补，避免改 `source_sha256` 开 Batch 3）；④ 本会话环境、用户/机器环境变量与 DSH 凭据里都没有官方 `DASHSCOPE_API_KEY`（只有 Token Plan 网关 key），官方通义新模型复测需用户注入官方 Key。
+
 **2026-12-24 16:06 继续测试：网关第二批 + DeepSeek 官方另测**。网关补充（非官方 API，不计通过数）：`qwen3.8-max` 默认 60s 读超时失败、放宽到 180s 后 **5/5**（165.469s）；`glm-5.3-prime` **5/5**（45.062s）；`kimi-k3`、`kimi/kimi-k3.1-pro`、`MiniMax/MiniMax-M2.1` 等 HTTP 400。DeepSeek 官方 API 同厂另测 `deepseek-v4-pro` **5/5**（228.157s，`VBUS/VBAT 0.6mm`，记录 `reports/provider_verification/deepseek_20261224_160427_694015.json`）。观察：`OpenAICompatClient` 默认 60 秒读超时会截断思考型模型，建议加可配置 `--timeout`。官方口径仍为已测 2/6 家、通过 1/6 家。明细见学习仓 `docs/phase4_555.md`。
 
 **2026-12-24 15:43 网关补充 Batch 2 实测（非官方 API，不计通过家数）**。本机没有智谱/月之暗面/MiniMax/Google 官方 Key，只有百炼 Token Plan 网关（`QWEN_TOKEN_PLAN_CN_API_KEY`）；进程内把各 provider 的 base URL 临时指向 `https://maas.qianwenaiapi.com/compatible-mode/v1`（不改代码、判分、提示词；同 Batch 2 哈希 `39b67e10…`/`716ee99d…`/`192e8ef7…`）：`qwen4-max` 5/5（29.452s）、`glm-5.4` 5/5（30.186s）、`kimi-k2.7-code` 5/5（27.625s），均 `validation_ok=true`、`ok=true`；`kimi-k2.6` 4/5（rails 多列 10 条信号网）、`MiniMax-M2.5` 2/5（C2→U1.8 错配等）、`kimi-k3.1-pro` 与 5 个 `MiniMax/*` id HTTP 400、`qwen3.8-max` 60s 超时。官方口径仍为「已测 2/6 家、通过 1/6 家」。证据在 `reports/provider_verification/`，明细见学习仓 `docs/phase4_555.md`。
@@ -120,7 +122,7 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 
 ## 下一步（按优先级）
 
-1. **阶段 4 多模型厂商兼容性实测（Batch 2）**：当前已测 2/6 家、通过 1/6 家（DeepSeek 5/5 通过；通义千问 `qwen-plus` 4/5 误报高速关键网未通过，可另测旗舰模型如 `qwen-max` 并保留失败记录）。保持 Batch 2 源码与提示词哈希（`39b67e10…` / `716ee99d…`）不变，依次跑通剩余 4 家（智谱 / 月之暗面 / MiniMax / Google）并逐家人工复核。
+1. **阶段 4 多模型厂商兼容性实测（Batch 2）**：当前官方已测 2/6 家、通过 1/6 家（DeepSeek 5/5 通过；通义千问官方 `qwen-plus` 4/5、`qwen-max` 1/5 未通过）。**纠偏**：停止继续通过非官方代理网关向 `reports/provider_verification/` 刷模型；优先用现成百炼官方 `DASHSCOPE_API_KEY` 测通义官方最新模型拿下 `2/6`，并依次用各家官方 Key 跑通剩余 4 家（智谱 / 月之暗面 / MiniMax / Google）。Batch 2 收口前暂不改 `.py`（`--timeout` / `endpoint` 字段留待收口后统一补），保持哈希 `39b67e10…` / `716ee99d…` 冻结。
 2. **阶段 5 社区试用与演示视频**：在干净环境按 README 复现并开放试用收集反馈；录 5~8 分钟演示视频（终端可见，含阻塞跳过与 DRC 恶化逐字节回滚，带 `#嘉立创EDA AI生态热身赛`）。
 3. **S1 可选优化（低优先）**：当前保留 `geometry_suspect` 铺铜全局保守跳过策略，仅在边界可信时再考虑按距离缩小阻断范围。
 
