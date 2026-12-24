@@ -11,7 +11,7 @@
 
 **核心分工**：AI 负责电路语义与决策输入（关键网络、去耦配对、电源轨线宽、替代料排序、自然语言工艺配置），纯 Python 负责毫米级几何计算、修改预览、写后重读与原生明细级 DRC 恶化逐字节回滚。模型判断仍需工程师复核。
 
-**快速入口**：[评审 3 分钟核验入口](docs/评审快速核验入口.md) · [3 分钟零依赖验证](#3-分钟验证它能跑不装-eda不配-key) · [三块开源真板对照](#开源广场真实工程实测对照) · [多模型实测记录](#多模型厂商实测记录) · [目标验收表](#目标验收表)
+**快速入口**：[评审核验入口](docs/评审快速核验入口.md) · [安装后 3 分钟离线演示](#3-分钟验证它能跑不装-eda不配-key) · [三块开源真板对照](#开源广场真实工程实测对照) · [多模型实测记录](#多模型厂商实测记录) · [目标验收表](#目标验收表)
 
 > **当前版本状态（Public Beta · 公开测试中）**
 > - **已验证可用**：12 条投板前只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告（`check --html`）、零配置宿主 Agent Skill（`summary` + `--semantic`）、免 Key 嘉立创 SMT / LCSC 实时查料（含并发预取与熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
@@ -100,7 +100,8 @@
 
 ## 环境要求与安装（Windows）
 
-- Windows 10 / 11 + 嘉立创 EDA 专业版客户端（CLI 要求 `lceda-pro.exe` V4.1.60+，原生 `checkDetailed` DRC 复检要求 **4.1.93+**；我们已在 **4.1.78 / 4.1.128** 真机实测）
+- Windows 10 / 11。下方合成板演示需要 Git 和 Python，首次安装需下载依赖。
+- 如需联动 EDA，请安装嘉立创 EDA 专业版客户端（CLI 要求 `lceda-pro.exe` V4.1.60+，原生 `checkDetailed` DRC 复检要求 **4.1.93+**；我们已在 **4.1.78 / 4.1.128** 真机实测）
 - Python 3.10+（推荐 Python 3.12）
 
 **方式一：从 GitHub 直接安装（不需要 clone）**
@@ -144,19 +145,23 @@ $env:DEEPSEEK_API_KEY="your-key"
 
 ## 3 分钟验证它能跑（不装 EDA、不配 Key）
 
+在空目录打开 PowerShell，首次下载耗时取决于网络。三分钟从安装完毕后造板开始。请在同一窗口执行以下命令。
+
 ```powershell
 git clone https://github.com/YS-makera/zhuomo.git
-cd zhuomo
-py -3.12 -m pip install -e .
+Set-Location zhuomo
+py -3.12 -m venv .venv
+$zhuomoPy = ".\.venv\Scripts\python.exe"
+& $zhuomoPy -m pip install -e .
 
 # 造一块带 3 个缺陷的合成板（生成器在 tests/ 里，因此这一步需要 clone 后的仓库）
-py -3.12 -c "from pathlib import Path; from tests.golden.generator import GoldenSpec, create_synthetic_eprj3; print(create_synthetic_eprj3(Path('demo_board'), GoldenSpec(name='demo', defects=[{'type':'silkscreen_overlap'},{'type':'via_to_edge','clearance_mm':0.2},{'type':'dangling_net'}])))"
+& $zhuomoPy -c "from pathlib import Path; from tests.golden.generator import GoldenSpec, create_synthetic_eprj3; print(create_synthetic_eprj3(Path('demo_board'), GoldenSpec(name='demo', defects=[{'type':'silkscreen_overlap'},{'type':'via_to_edge','clearance_mm':0.2},{'type':'dangling_net'}])))"
 
 # 只读检查：预期命中 3 条
-py -3.12 -m zhuomo check demo_board --static-only --offline-supply --no-doctor --html check.html
+& $zhuomoPy -m zhuomo check demo_board --static-only --offline-supply --no-doctor --html check.html
 
 # 修复预览：预期给 3 条 planned 操作和前后坐标，不写盘
-py -3.12 -m zhuomo fix demo_board --offline-supply --no-drc
+& $zhuomoPy -m zhuomo fix demo_board --offline-supply --no-drc
 ```
 
 真实输出（2026-12-14 在本机实测）：
