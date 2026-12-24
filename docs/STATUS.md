@@ -28,6 +28,12 @@ Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall
 
 ## 已完成
 
+**2026-12-24 15:43 网关补充 Batch 2 实测（非官方 API，不计通过家数）**。本机没有智谱/月之暗面/MiniMax/Google 官方 Key，只有百炼 Token Plan 网关（`QWEN_TOKEN_PLAN_CN_API_KEY`）；进程内把各 provider 的 base URL 临时指向 `https://maas.qianwenaiapi.com/compatible-mode/v1`（不改代码、判分、提示词；同 Batch 2 哈希 `39b67e10…`/`716ee99d…`/`192e8ef7…`）：`qwen4-max` 5/5（29.452s）、`glm-5.4` 5/5（30.186s）、`kimi-k2.7-code` 5/5（27.625s），均 `validation_ok=true`、`ok=true`；`kimi-k2.6` 4/5（rails 多列 10 条信号网）、`MiniMax-M2.5` 2/5（C2→U1.8 错配等）、`kimi-k3.1-pro` 与 5 个 `MiniMax/*` id HTTP 400、`qwen3.8-max` 60s 超时。官方口径仍为「已测 2/6 家、通过 1/6 家」。证据在 `reports/provider_verification/`，明细见学习仓 `docs/phase4_555.md`。
+
+**2026-12-24 15:33 通义千问 `qwen-max` Batch 2 另测（1/5 未通过，已测 2/6 家、通过 1/6 家）**。耗时 9.577 秒，三项哈希与 Batch 2 一致，记录 `reports/provider_verification/qwen_20261224_153346_236952.json`。`transport_ok=true`、`validation_ok=false`、`ok=false`，仅 `critical_nets=[]` 正确：模型未排除 CE(pin8) 与 RESET(pin4)，将 `target_pin` 写成 `"4,8"` / `"8,4"` 致 3 组配对全部被拒，且线宽返回字符串 `"0.5"` 而非 JSON 数值。留档不计通过。
+
+**2026-12-24 15:25 通义千问 `qwen-plus` Batch 2 实测（4/5 未通过，已测 2/6 家、通过 1/6 家）**。`providers --verify … --provider qwen --model qwen-plus --benchmark 555 --json`：`mode=live`、`transport_ok=true`、`validation_ok=true`、`ok=false`，12.862 秒，返回 `qwen-plus`（未给构建号）；三项哈希与 Batch 2 一致（`39b67e10…`/`716ee99d…`/`192e8ef7…`）；记录 `reports/provider_verification/qwen_20261224_152540_555429.json`。C1→U2.4、C5→U1.8、C2→U2.5 配对及 `VBUS/VBAT: 0.5 mm`（不含 GND）全对；唯一失分项为 `critical_nets=["CC1","CC2","TMR","CONT","OUT"]`（原始 `notes` 误将 USB-C 低速配置脚 `CC1/CC2` 当成 90 Ω 差分高速线，并误把 555 低频信号当高速关键网）。属模型硬件认知错误，保留失败记录、不放宽判分。
+
 **2026-12-22 21:36 DeepSeek Batch 2 复测通过（5/5，已测 1/6 家、通过 1/6 家）**。`providers --verify … --provider deepseek --model deepseek-flash --benchmark 555 --json`：`mode=live`、`transport_ok=true`、`validation_ok=true`、`ok=true`，五项 checks 全 true，10.702 秒，返回 `deepseek-flash`（未给构建号）；`source_sha256=39b67e10…`、`prompt_sha256=716ee99d…`、`summary_sha256=192e8ef7…`；记录 `reports/provider_verification/deepseek_20261222_213642_877269.json`。DSH 复核：C1→U2.4 VCC(VBUS)、C5→U1.8 VDD(VBAT) 与板上引脚一致；C2→U2.5 BAT 为允许候选；CE(pin8)/RESET(pin4) 已排除；VBUS/VBAT 各 0.8 mm 并写明 1oz / 0.5–0.6A 假设。Batch 1 的 4/5 留档。另：GitHub 仓库 About 简介已去掉 `【开发中 Pre-alpha】` 前缀（API PATCH 200）。
 
 **2026-12-22 21:28 主仓门面升级、GitHub Actions CI 与评审快速核验入口（未改 `.py`，Batch 2 哈希不变）**。新增 `.github/workflows/ci.yml`（`windows-latest` Python 3.12 自动跑 `run_tests.py` 与 README 3 分钟离线演示）、`docs/评审快速核验入口.md`、`docs/assets/html-diff-555.png` 与 `docs/assets/html-review-555.png`（由 555 离线 HTML 交互报告实拍生成，无本机路径泄露）；更新 `README.md` 撤掉 `Pre-alpha` 劝退标签、改为诚实 Public Beta 状态卡，首屏嵌入双图与 CI/测试徽章并链接评审核验入口。实测 `169 tests OK` + Golden `12/15/0/0`、`ci.yml` YAML 解析通过、本地 CI 离线演示 `check/fix` 均 `exit 0`（HTML 10,559 B）、Batch 2 三项哈希（`39b67e10…`/`716ee99d…`/`192e8ef7…`）全部保持一致。
@@ -112,7 +118,7 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 
 ## 下一步（按优先级）
 
-1. **阶段 4 多模型厂商兼容性实测（Batch 2）**：`SEMANTIC_PROMPT` 已明确不包含地网且原五项判分不变（新提示词哈希 `716ee99d...`）。接下来按 Batch 2 同一源码与提示词复测 DeepSeek 并依次跑通其余 5 家（Google / 通义千问 / 智谱 / 月之暗面 / MiniMax），逐家人工复核并分批统计。
+1. **阶段 4 多模型厂商兼容性实测（Batch 2）**：当前已测 2/6 家、通过 1/6 家（DeepSeek 5/5 通过；通义千问 `qwen-plus` 4/5 误报高速关键网未通过，可另测旗舰模型如 `qwen-max` 并保留失败记录）。保持 Batch 2 源码与提示词哈希（`39b67e10…` / `716ee99d…`）不变，依次跑通剩余 4 家（智谱 / 月之暗面 / MiniMax / Google）并逐家人工复核。
 2. **阶段 5 社区试用与演示视频**：在干净环境按 README 复现并开放试用收集反馈；录 5~8 分钟演示视频（终端可见，含阻塞跳过与 DRC 恶化逐字节回滚，带 `#嘉立创EDA AI生态热身赛`）。
 3. **S1 可选优化（低优先）**：当前保留 `geometry_suspect` 铺铜全局保守跳过策略，仅在边界可信时再考虑按距离缩小阻断范围。
 
