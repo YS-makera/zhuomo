@@ -1,7 +1,7 @@
 # 琢磨 Zhuomo
 
 [![CI](https://github.com/YS-makera/zhuomo/actions/workflows/ci.yml/badge.svg)](https://github.com/YS-makera/zhuomo/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-177%20passed%20%7C%2012%20Golden%20100%25-brightgreen)
+![Tests](https://img.shields.io/badge/tests-180%20passed%20%7C%2012%20Golden%20100%25-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -15,7 +15,7 @@
 
 > **当前版本状态（Public Beta · 公开测试中）**
 > - **已验证可用**：12 条投板前只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告（`check --html`）、零配置宿主 Agent Skill（`summary` + `--semantic`）、免 Key 嘉立创 SMT / LCSC 实时查料（含并发预取与熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
-> - **实测证据**：自动化 `177 tests OK` + Golden `12/15/0/0`；[三块开源广场真板对照](#开源广场真实工程实测对照)已完成三轮几何修复复测与人工工程复核（687 段供电线宽召回 **`37.7% → 96.2%`**，内电层面积与 EDA 导出 Gerber 交叉校验 `871.3 vs 867.7 mm²`）；555 临时副本已用 EDA `4.1.128` 原生 `pcb_Drc.checkDetailed` 实测覆盖全部 5 类自动修复与回滚。
+> - **实测证据**：自动化 `180 tests OK` + Golden `12/15/0/0`；[三块开源广场真板对照](#开源广场真实工程实测对照)已完成三轮几何修复复测与人工工程复核（687 段供电线宽召回 **`37.7% → 96.2%`**，内电层面积与 EDA 导出 Gerber 交叉校验 `871.3 vs 867.7 mm²`）；555 临时副本已用 EDA `4.1.128` 原生 `pcb_Drc.checkDetailed` 实测覆盖全部 5 类自动修复与回滚。
 > - **进行中与使用边界**：[阶段四多模型实测](#多模型厂商实测记录)已锁定 `555-v1` 固定任务；**官方已测 6/6 家、通过 6/6 家**（Batch 3：DeepSeek `deepseek-flash`、月之暗面 `kimi-k3.1-pro`、通义千问 `qwen3.8-max`、智谱 `glm-5.4`、MiniMax `MiniMax-M4`、Google `gemini-3.5-flash` 均 5/5；通义千问另有 `qwen4-max` 4/5 与 Batch 2 `qwen-plus` 4/5、`qwen-max` 1/5 未通过；Google `gemini-pro-latest` 429；Batch 1 4/5 留档），同厂商只计一次。自动写盘建议先在工程副本验证，完整边界见 [当前状态与边界](#当前状态与边界)。
 
 ## 先看一块板
@@ -271,10 +271,10 @@ py -3.12 run_tests.py
 | 立项目标项 | 当前状态 | 验收命令 / 证据 |
 | --- | --- | --- |
 | 12 条投板前检查规则（制造 4 + 供应链 4 + 电气 4） | 已完成初版（合成集 100% 检出）；真实 EDA 4.1.78 工程的 `.epcb2` 字段差异已修（`centerX/centerY`、`defaultPad`、`num`、`viaDiameter`、`STRING`、`LAYER_PHYS` 数组 id、多 PCB 选择），待更大真实板验证 | `py -3.12 run_tests.py`（[rules/](src/zhuomo/rules)） |
-| 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
+| 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 555-v1 电路语义标注已通过 6/6 家官方实测。替代料推荐和自然语言转 YAML 已实现，待补独立演示证据 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板与 555 临时副本（EDA 4.1.128 原生 DRC）均已覆盖全部 5 类：丝印（1→0，DRC 0→0）、板框（0.508 mm POLY 补齐，DRC 0→0）、过孔（S2 同网过孔/焊盘断连拦截 + 安全对照 1→0，DRC 0→0）、孤立走线（1→0，DRC 0→0 + 异常回滚）、料号补填（未确认退让 + `R1=C23186` 1→0，无新增 DRC） | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（177 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（180 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 已完成首轮、三轮几何复测及遗留项人工工程复核；误报仅按指定网络线宽基准统计 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 已完成：官方已测 6/6 家、通过 6/6 家（DeepSeek、月之暗面、通义千问 `qwen3.8-max`、智谱 `glm-5.4`、MiniMax `MiniMax-M4`、Google `gemini-3.5-flash` Batch 3 5/5 通过；`qwen4-max` 4/5、`qwen-plus` 4/5 未通过） | `zhuomo providers --verify <proj> --benchmark 555` |
 
@@ -286,26 +286,28 @@ py -3.12 run_tests.py
 py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --dry-run
 py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --replay ./answers.json
 # 下一条会将工程摘要发送给指定厂商并消耗 API 额度
-py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepseek --model deepseek-flash --json
+py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepseek --model deepseek-flash --timeout 180 --json
 ```
 
 - `--dry-run` 不发请求，退出码 0 表示输入匹配。离线 `--replay` 读取语义 JSON 对象。两者均不生成厂商实测记录。
 - 实测可加 `--model` 选择该厂商的具体模型。不指定 `--provider` 时会尝试所有已配置厂商。省略 `--benchmark` 时只验证通用语义接口与字段。
 - 实测可加 `--timeout` 设单次请求读超时（秒，默认 60；思考型模型建议 180）；记录会写入 `endpoint` 与 `timeout_seconds`。月之暗面 `kimi-k3`/`kimi-k3.1-pro` 只接受 `temperature=1`，已按厂商内置。
-- `check --timeout 240` 为本次模型接口设置读超时，单位为秒，默认 60。请用正整数，不能与 `--static-only` 或 `--semantic` 同用。该选项不影响查料或 EDA。复现实测时请显式选择表中模型，各厂商默认模型与此次通过的型号不同。
+- `check --timeout 240` 为本次模型接口设置读超时，单位为秒，默认 60。请用正整数，不能与 `--static-only` 或 `--semantic` 同用。该选项不影响查料或 EDA。仅指定 `--base-url` 时，调用失败会显示“自定义端点”。显式传入 `--provider` 时显示对应厂商名。复现实测时请显式选择表中模型，各厂商默认模型与此次通过的型号不同。
 - 模型超时后，程序继续执行静态检查。标准错误和 HTML 顶部会说明原因。即使退出码为 0，也请核对 JSON 的 `semantic_source`、`semantic_degraded` 与 `semantic_degraded_reason`。主动选择 `--static-only` 时保留静态来源标记，不额外显示接口异常提醒。
 - 下表是阶段四版本 `0ae1c3a` 的实测记录。阶段五使用保存的回答做离线回归，未重复调用厂商。
 - [五项预标注检查](src/zhuomo/ai/benchmark.py)逐项核对 C1 → U2.4 VBUS、C5 → U1.8 VBAT、无错误或重复配对、无高速关键网、VBUS 和 VBAT 的数值线宽。根据原始回答核对，排除程序推断脚号得分。C2 → U2.5 BAT 为可选项。线宽只查数值范围，仍需人工核实负载和理由。
 - 查看 `reports/provider_verification/` 下的本地记录。分开核对 `transport_ok`、`validation_ok`、`task.checks` 和人工结论。对照源码、提示词、摘要三项 SHA-256，记录请求模型、服务端返回模型与实测命令。缺少精确版本时注明待核。同厂商只计一次。
 
-| 厂商 | 单厂商参数 | 密钥环境变量 | 实测 |
+复现时，将上方示例中从 `--provider` 到 `--timeout 180` 的参数替换为对应行的整组参数。六次通过的请求与返回模型 ID 均相同，服务端未提供精确构建号。
+
+| 厂商 | Batch 3 通过模型的参数 | 密钥环境变量 | 实测 |
 | --- | --- | --- | --- |
-| DeepSeek | `--provider deepseek` | `DEEPSEEK_API_KEY` | Batch 1（2026-12-22）：`deepseek-flash`，传输成功，字段未通过，4/5（线宽多出 GND）；Batch 2：`deepseek-flash`，10.702s，5/5 通过；**Batch 3（2026-12-24，`--timeout 180`）：`deepseek-flash` 14.266s，5/5 通过**；同厂另测 `deepseek-v4-pro` 5/5（228.157s，官方 API） |
-| Google | `--provider google` | `GEMINI_API_KEY` | **Batch 3（2026-12-24，官方 `generativelanguage.googleapis.com/v1beta/openai`）：`gemini-3.5-flash` 38.782s，5/5 通过**（VBUS/VBAT 各 0.8 mm，`--timeout 240`）；`gemini-pro-latest` 429（免费层限额 0） |
-| 通义千问 | `--provider qwen` | `DASHSCOPE_API_KEY` | Batch 2（2026-12-24）：`qwen-plus` 12.062s，字段有效，4/5（误报 `CC1/CC2/TMR/CONT/OUT` 为高速网）；`qwen-max` 9.577s，字段未通过，1/5（`target_pin` 写 `"4,8"`/`"8,4"` 未排除 CE/RESET，线宽返回字符串 `"0.5"`），均未通过；**Batch 3（2026-12-24，官方 `dashscope.aliyuncs.com`）：`qwen4-max` 31.110s 4/5（`critical_nets=["OUT"]`）；`qwen3.8-max` 194.156s 5/5 通过（`--timeout 240`，VBUS/VBAT 0.8mm）** |
-| 智谱 AI | `--provider zhipu` | `ZHIPU_API_KEY` | **Batch 3（2026-12-24，官方 `open.bigmodel.cn/api/paas/v4`）：`glm-5.4` 19.733s，5/5 通过**（VBUS/VBAT 各 0.8 mm，`--timeout 180`） |
-| 月之暗面 | `--provider moonshot` | `MOONSHOT_API_KEY` | Batch 2 官方尝试：`kimi-k3.1-pro`/`kimi-k3` HTTP 400（`invalid temperature: only 1 is allowed`，工具固定 0.1 所致）；**Batch 3（2026-12-24，`--timeout 180`）：`kimi-k3.1-pro` 67.781s，5/5 通过**（VBUS/VBAT 各 0.8 mm） |
-| MiniMax | `--provider minimax` | `MINIMAX_API_KEY` | **Batch 3（2026-12-24，中国站 `api.minimax.chat/v1`）：`MiniMax-M4` 34.640s，5/5 通过**（VBUS/VBAT 各 0.8 mm，`--timeout 240`） |
+| DeepSeek | `--provider deepseek --model deepseek-flash --timeout 180` | `DEEPSEEK_API_KEY` | Batch 1（2026-12-22）：`deepseek-flash`，传输成功，字段未通过，4/5（线宽多出 GND）；Batch 2：`deepseek-flash`，10.702s，5/5 通过；**Batch 3（2026-12-24，`--timeout 180`）：`deepseek-flash` 14.266s，5/5 通过**；同厂另测 `deepseek-v4-pro` 5/5（228.157s，官方 API） |
+| Google | `--provider google --model gemini-3.5-flash --timeout 240` | `GEMINI_API_KEY` | **Batch 3（2026-12-24，官方 `generativelanguage.googleapis.com/v1beta/openai`）：`gemini-3.5-flash` 38.782s，5/5 通过**（VBUS/VBAT 各 0.8 mm，`--timeout 240`）；`gemini-pro-latest` 429（免费层限额 0） |
+| 通义千问 | `--provider qwen --model qwen3.8-max --timeout 240` | `DASHSCOPE_API_KEY` | Batch 2（2026-12-24）：`qwen-plus` 12.062s，字段有效，4/5（误报 `CC1/CC2/TMR/CONT/OUT` 为高速网）；`qwen-max` 9.577s，字段未通过，1/5（`target_pin` 写 `"4,8"`/`"8,4"` 未排除 CE/RESET，线宽返回字符串 `"0.5"`），均未通过；**Batch 3（2026-12-24，官方 `dashscope.aliyuncs.com`）：`qwen4-max` 31.110s 4/5（`critical_nets=["OUT"]`）；`qwen3.8-max` 194.156s 5/5 通过（`--timeout 240`，VBUS/VBAT 0.8mm）** |
+| 智谱 AI | `--provider zhipu --model glm-5.4 --timeout 180` | `ZHIPU_API_KEY` | **Batch 3（2026-12-24，官方 `open.bigmodel.cn/api/paas/v4`）：`glm-5.4` 19.733s，5/5 通过**（VBUS/VBAT 各 0.8 mm，`--timeout 180`） |
+| 月之暗面 | `--provider moonshot --model kimi-k3.1-pro --timeout 180` | `MOONSHOT_API_KEY` | Batch 2 官方尝试：`kimi-k3.1-pro`/`kimi-k3` HTTP 400（`invalid temperature: only 1 is allowed`，工具固定 0.1 所致）；**Batch 3（2026-12-24，`--timeout 180`）：`kimi-k3.1-pro` 67.781s，5/5 通过**（VBUS/VBAT 各 0.8 mm） |
+| MiniMax | `--provider minimax --model MiniMax-M4 --timeout 240` | `MINIMAX_API_KEY` | **Batch 3（2026-12-24，中国站 `api.minimax.chat/v1`）：`MiniMax-M4` 34.640s，5/5 通过**（VBUS/VBAT 各 0.8 mm，`--timeout 240`） |
 
 ## 开源广场真实工程实测对照
 

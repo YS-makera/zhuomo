@@ -111,6 +111,10 @@ class OpenAICompatClient:
             raise ProviderError(f"未知模型厂商 '{pid}'，可选值: {', '.join(PROVIDER_REGISTRY)}")
         self.spec = PROVIDER_REGISTRY[pid]
         self._has_custom_base_url = bool(base_url and base_url.strip())
+        # 兼容参数可以沿用默认厂商，错误信息不能据此推断自定义端点的归属。
+        self.display_name = (
+            "自定义端点" if self._has_custom_base_url and provider_id is None else self.spec.display_name
+        )
         self.base_url = (base_url.strip() if self._has_custom_base_url else self.spec.base_url).rstrip("/")
         self.model = model or os.environ.get("ZHUOMO_MODEL") or self.spec.default_model
         if api_key is not None:
@@ -133,7 +137,7 @@ class OpenAICompatClient:
         self.transport_ok = False
         self.returned_model = None
         if not self.is_configured:
-            raise ProviderError(f"未配置 {self.spec.env_var}，无法调用 {self.spec.display_name}")
+            raise ProviderError(f"未配置 {self.spec.env_var}，无法调用 {self.display_name}")
         if temperature is None:
             temperature = self.spec.temperature
 
@@ -162,13 +166,13 @@ class OpenAICompatClient:
                 self.transport_ok = True
         except urllib.error.HTTPError as exc:
             # 服务端错误正文可能回显鉴权信息，不写入本地证据。
-            raise ProviderError(f"{self.spec.display_name} HTTP {exc.code}") from exc
+            raise ProviderError(f"{self.display_name} HTTP {exc.code}") from exc
         except OSError as exc:
             # urlopen 可能包装连接超时，读取响应时也可能直接抛出 TimeoutError。
             if isinstance(getattr(exc, "reason", exc), TimeoutError):
-                raise ProviderError(f"{self.spec.display_name} 请求超时（{self.timeout_seconds} 秒），"
+                raise ProviderError(f"{self.display_name} 请求超时（{self.timeout_seconds} 秒），"
                                     "可用 --timeout 增加等待时间") from exc
-            raise ProviderError(f"{self.spec.display_name} 请求失败: {exc}") from exc
+            raise ProviderError(f"{self.display_name} 请求失败: {exc}") from exc
 
         try:
             data = json.loads(raw)
@@ -179,7 +183,7 @@ class OpenAICompatClient:
                 raise ValueError("缺少文本响应")
             return extract_json_object(content)
         except (KeyError, IndexError, TypeError, json.JSONDecodeError, ValueError) as exc:
-            raise ProviderError(f"{self.spec.display_name} 返回内容解析失败: {exc}") from exc
+            raise ProviderError(f"{self.display_name} 返回内容解析失败: {exc}") from exc
 
 
 def list_providers_status() -> list[dict[str, Any]]:
@@ -222,7 +226,7 @@ def verify_provider(
         "mode": "replay" if replay is not None else "dry_run" if dry_run else "skipped",
         "benchmark": "555-v1" if task else None,
         "provider": provider_id,
-        "display_name": client.spec.display_name if client else "离线回放",
+        "display_name": client.display_name if client else "离线回放",
         "endpoint": client.base_url if client else None,
         "timeout_seconds": client.timeout_seconds if client else None,
         "model": client.model if client else None,

@@ -73,6 +73,41 @@ class CliFeedbackTests(unittest.TestCase):
                 self.assertIn("请求超时", html)
                 self.assertNotIn("test-only", html)
 
+    def test_custom_endpoint_timeout_is_not_attributed_to_default_provider(self):
+        with patch.dict(os.environ, ZHUOMO_PROVIDER="deepseek"), \
+                patch("urllib.request.urlopen", side_effect=TimeoutError()):
+            code, out, err = self.check("--base-url", "http://localhost/v1", "--timeout", "1")
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertTrue(report["semantic_degraded"])
+        for text in (report["semantic_degraded_reason"], err, self.html.read_text(encoding="utf8")):
+            self.assertIn("自定义端点 请求超时（1 秒）", text)
+            self.assertNotIn("DeepSeek", text)
+            self.assertNotIn("localhost", text)
+
+    def test_custom_endpoint_http_and_connection_errors_use_neutral_name(self):
+        url = "http://localhost/v1"
+        for error, expected in (
+            (urllib.error.HTTPError(url, 503, "unavailable", {}, None), "HTTP 503"),
+            (urllib.error.URLError("offline"), "请求失败"),
+        ):
+            with self.subTest(error=error), patch("urllib.request.urlopen", side_effect=error):
+                code, out, err = self.check("--base-url", url)
+                self.assertEqual(code, 0)
+                self.assertIn("自定义端点 " + expected, err)
+                self.assertIn("自定义端点 " + expected, json.loads(out)["semantic_degraded_reason"])
+
+    def test_invalid_response_distinguishes_custom_endpoint_and_named_provider(self):
+        for options, label in (
+            ([], "自定义端点"),
+            (["--provider", "moonshot"], "月之暗面"),
+        ):
+            with self.subTest(label=label), patch("urllib.request.urlopen", return_value=io.BytesIO(b"{}")):
+                code, out, err = self.check("--base-url", "http://localhost/v1", *options)
+                self.assertEqual(code, 0)
+                self.assertIn(label + " 返回内容解析失败", err)
+                self.assertIn(label + " 返回内容解析失败", json.loads(out)["semantic_degraded_reason"])
+
     def test_explicit_static_clean_board_is_not_a_failed_call(self):
         with patch("urllib.request.urlopen") as call:
             code, out, err = self.check("--static-only")
