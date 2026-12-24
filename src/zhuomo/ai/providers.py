@@ -163,7 +163,11 @@ class OpenAICompatClient:
         except urllib.error.HTTPError as exc:
             # 服务端错误正文可能回显鉴权信息，不写入本地证据。
             raise ProviderError(f"{self.spec.display_name} HTTP {exc.code}") from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except OSError as exc:
+            # urlopen 可能包装连接超时，读取响应时也可能直接抛出 TimeoutError。
+            if isinstance(getattr(exc, "reason", exc), TimeoutError):
+                raise ProviderError(f"{self.spec.display_name} 请求超时（{self.timeout_seconds} 秒），"
+                                    "可用 --timeout 增加等待时间") from exc
             raise ProviderError(f"{self.spec.display_name} 请求失败: {exc}") from exc
 
         try:

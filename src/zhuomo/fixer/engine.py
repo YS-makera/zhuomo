@@ -383,22 +383,22 @@ class FixEngine:
         check_report = engine.run(snapshot, semantic=semantic, only_rules=only_rules)
 
         if snapshot.pcb_file is None:
-            return FixReport(project_path=str(snapshot.project_path), applied=False)
+            return FixReport(project_path=str(snapshot.project_path), applied=False, apply_requested=apply)
 
         original = baseline_bytes
         if snapshot.pcb_file.read_bytes() != original:
             return FixReport(
                 project_path=str(snapshot.project_path),
-                applied=False,
+                applied=False, apply_requested=apply,
                 rollback_reason="工程在检查期间被其他程序修改，请重新预览（DRC 或联网查料耗时较长时要留意）",
             )
         parsed = parse_log_file(snapshot.pcb_file)
         pcb_doc = parsed.get_primary_doc("PCB")
         if pcb_doc is None:
-            return FixReport(project_path=str(snapshot.project_path), applied=False)
+            return FixReport(project_path=str(snapshot.project_path), applied=False, apply_requested=apply)
 
         if parsed.documents[-1] is not pcb_doc:
-            return FixReport(project_path=str(snapshot.project_path), applied=False,
+            return FixReport(project_path=str(snapshot.project_path), applied=False, apply_requested=apply,
                              rollback_reason="目标 PCB 文档不在文件末尾，无法安全追加记录，已中止")
         active = pcb_doc.active_records()
         next_ticket = parsed.max_ticket() + 1
@@ -679,7 +679,7 @@ class FixEngine:
         if not apply or not new_records:
             return FixReport(
                 project_path=str(snapshot.project_path),
-                applied=False,
+                applied=False, apply_requested=apply,
                 operations=operations,
             )
 
@@ -792,6 +792,7 @@ class FixEngine:
         report = FixReport(
             project_path=str(snapshot.project_path),
             applied=rollback_reason is None,
+            apply_requested=apply,
             backup_path=str(backup_dir),
             operations=operations,
             untouched_verified=untouched_ok,

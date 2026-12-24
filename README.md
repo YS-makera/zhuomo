@@ -1,7 +1,7 @@
 # 琢磨 Zhuomo
 
 [![CI](https://github.com/YS-makera/zhuomo/actions/workflows/ci.yml/badge.svg)](https://github.com/YS-makera/zhuomo/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-170%20passed%20%7C%2012%20Golden%20100%25-brightgreen)
+![Tests](https://img.shields.io/badge/tests-177%20passed%20%7C%2012%20Golden%20100%25-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -15,7 +15,7 @@
 
 > **当前版本状态（Public Beta · 公开测试中）**
 > - **已验证可用**：12 条投板前只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告（`check --html`）、零配置宿主 Agent Skill（`summary` + `--semantic`）、免 Key 嘉立创 SMT / LCSC 实时查料（含并发预取与熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
-> - **实测证据**：自动化 `170 tests OK` + Golden `12/15/0/0`；[三块开源广场真板对照](#开源广场真实工程实测对照)已完成三轮几何修复复测与人工工程复核（687 段供电线宽召回 **`37.7% → 96.2%`**，内电层面积与 EDA 导出 Gerber 交叉校验 `871.3 vs 867.7 mm²`）；555 临时副本已用 EDA `4.1.128` 原生 `pcb_Drc.checkDetailed` 实测覆盖全部 5 类自动修复与回滚。
+> - **实测证据**：自动化 `177 tests OK` + Golden `12/15/0/0`；[三块开源广场真板对照](#开源广场真实工程实测对照)已完成三轮几何修复复测与人工工程复核（687 段供电线宽召回 **`37.7% → 96.2%`**，内电层面积与 EDA 导出 Gerber 交叉校验 `871.3 vs 867.7 mm²`）；555 临时副本已用 EDA `4.1.128` 原生 `pcb_Drc.checkDetailed` 实测覆盖全部 5 类自动修复与回滚。
 > - **进行中与使用边界**：[阶段四多模型实测](#多模型厂商实测记录)已锁定 `555-v1` 固定任务；**官方已测 6/6 家、通过 6/6 家**（Batch 3：DeepSeek `deepseek-flash`、月之暗面 `kimi-k3.1-pro`、通义千问 `qwen3.8-max`、智谱 `glm-5.4`、MiniMax `MiniMax-M4`、Google `gemini-3.5-flash` 均 5/5；通义千问另有 `qwen4-max` 4/5 与 Batch 2 `qwen-plus` 4/5、`qwen-max` 1/5 未通过；Google `gemini-pro-latest` 429；Batch 1 4/5 留档），同厂商只计一次。自动写盘建议先在工程副本验证，完整边界见 [当前状态与边界](#当前状态与边界)。
 
 ## 先看一块板
@@ -130,13 +130,13 @@ $env:DEEPSEEK_API_KEY="your-key"
 
 ## 当前状态与边界
 
-已经实测可用的：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告、零配置 Agent Skill。当前处于公开测试期（阶段 4 六家厂商 Batch 3 实测进行中），对正式量产板执行 `--apply` 前建议先在工程副本试用。
+已经实测可用的：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告、零配置 Agent Skill。当前处于公开测试期（阶段 5 试用准备中，六家厂商 Batch 3 实测已完成），对正式量产板执行 `--apply` 前建议先在工程副本试用。
 
 **已知限制**
 
 - **立创商城实时查料已接入免 Key 接口**：`LcscLookupClient` 通过嘉立创 SMT 器件搜索 + 立创详情接口兜底，内置并发预取与失败断路器（连续 3 次网络异常自动降级，避免断网时久等）；离线或批量对照仍可用 `--offline-supply` 跳过联网（详见快速使用第 8 条）
 - **三种语义标注来源**（`semantic_source` 与降级状态 `semantic_degraded` 会在报告头和 JSON 中明确标出）：
-  - `host-agent`（零配置 Skill 模式推荐）：由宿主 Agent 先运行 `zhuomo summary <proj> --json`，推理后再通过 `zhuomo check <proj> --semantic <file | ->` 注入语义，不需额外配置 API Key；注意 `--semantic` 与 `--static-only`、`--provider`、`--base-url`、`--model` 互斥（混用会报错退出），若环境变量里已有 Key 则自动优先采纳 `--semantic`；
+  - `host-agent`（零配置 Skill 模式推荐）：由宿主 Agent 先运行 `zhuomo summary <proj> --json`，推理后再通过 `zhuomo check <proj> --semantic <file | ->` 注入语义，不需额外配置 API Key；注意 `--semantic` 与 `--static-only`、`--provider`、`--base-url`、`--model`、`--timeout` 互斥（混用会报错退出），若环境变量里已有 Key 则自动优先采纳 `--semantic`；
   - `ai`：独立运行时通过 `DEEPSEEK_API_KEY` 等 6 家厂商或 `--base-url` / `--model` 自定义 OpenAI 兼容端点（如本地 Ollama）调用模型；
   - `static`：未配置密钥或显式传 `--static-only` 时自动降级为静态正则/阈值，报告头明确给出 `语义降级提示`（不代表工具报错）。
 - **写入前** 保存并关闭目标工程，保留 EDA 客户端连接。程序两次独立打开工程，等待项目树、目标 UUID 与画布就绪，再逐条比较违规。未连接时默认拒绝写入。显式 `--no-drc` 仅做内置复检，不能证明原生 DRC 通过。请先在副本试用，勿并发编辑。
@@ -190,6 +190,9 @@ zhuomo check path\to\MyBoard --base-url http://127.0.0.1:11434/v1 --model qwen2.
 # 2b. 零配置宿主 Agent 语义接入（Skill 模式默认路径，免配外部 API Key）
 zhuomo summary path\to\MyBoard --json
 zhuomo check path\to\MyBoard --semantic .tmp_zhuomo_semantic.json --json
+
+# 2c. 已配置相应密钥且允许发送电路摘要时，指定模型和读超时（会使用 API 额度）
+zhuomo check path\to\MyBoard --provider moonshot --model kimi-k3.1-pro --timeout 240 --json --html check.html
 
 # 3. 仅跑纯静态规则对照
 zhuomo check path\to\MyBoard --static-only
@@ -271,7 +274,7 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板与 555 临时副本（EDA 4.1.128 原生 DRC）均已覆盖全部 5 类：丝印（1→0，DRC 0→0）、板框（0.508 mm POLY 补齐，DRC 0→0）、过孔（S2 同网过孔/焊盘断连拦截 + 安全对照 1→0，DRC 0→0）、孤立走线（1→0，DRC 0→0 + 异常回滚）、料号补填（未确认退让 + `R1=C23186` 1→0，无新增 DRC） | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（170 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（177 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 已完成首轮、三轮几何复测及遗留项人工工程复核；误报仅按指定网络线宽基准统计 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 已完成：官方已测 6/6 家、通过 6/6 家（DeepSeek、月之暗面、通义千问 `qwen3.8-max`、智谱 `glm-5.4`、MiniMax `MiniMax-M4`、Google `gemini-3.5-flash` Batch 3 5/5 通过；`qwen4-max` 4/5、`qwen-plus` 4/5 未通过） | `zhuomo providers --verify <proj> --benchmark 555` |
 
@@ -289,7 +292,9 @@ py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepse
 - `--dry-run` 不发请求，退出码 0 表示输入匹配。离线 `--replay` 读取语义 JSON 对象。两者均不生成厂商实测记录。
 - 实测可加 `--model` 选择该厂商的具体模型。不指定 `--provider` 时会尝试所有已配置厂商。省略 `--benchmark` 时只验证通用语义接口与字段。
 - 实测可加 `--timeout` 设单次请求读超时（秒，默认 60；思考型模型建议 180）；记录会写入 `endpoint` 与 `timeout_seconds`。月之暗面 `kimi-k3`/`kimi-k3.1-pro` 只接受 `temperature=1`，已按厂商内置。
-- `check` 的语义标注调用目前仍用 60 秒读超时（未提供 `--timeout`）；超时会降级为静态语义，输出里 `semantic_source=static`、`semantic_degraded=true`，演示时请核对这两个字段。
+- `check --timeout 240` 为本次模型接口设置读超时，单位为秒，默认 60。请用正整数，不能与 `--static-only` 或 `--semantic` 同用。该选项不影响查料或 EDA。复现实测时请显式选择表中模型，各厂商默认模型与此次通过的型号不同。
+- 模型超时后，程序继续执行静态检查。标准错误和 HTML 顶部会说明原因。即使退出码为 0，也请核对 JSON 的 `semantic_source`、`semantic_degraded` 与 `semantic_degraded_reason`。主动选择 `--static-only` 时保留静态来源标记，不额外显示接口异常提醒。
+- 下表是阶段四版本 `0ae1c3a` 的实测记录。阶段五使用保存的回答做离线回归，未重复调用厂商。
 - [五项预标注检查](src/zhuomo/ai/benchmark.py)逐项核对 C1 → U2.4 VBUS、C5 → U1.8 VBAT、无错误或重复配对、无高速关键网、VBUS 和 VBAT 的数值线宽。根据原始回答核对，排除程序推断脚号得分。C2 → U2.5 BAT 为可选项。线宽只查数值范围，仍需人工核实负载和理由。
 - 查看 `reports/provider_verification/` 下的本地记录。分开核对 `transport_ok`、`validation_ok`、`task.checks` 和人工结论。对照源码、提示词、摘要三项 SHA-256，记录请求模型、服务端返回模型与实测命令。缺少精确版本时注明待核。同厂商只计一次。
 

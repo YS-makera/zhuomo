@@ -282,6 +282,13 @@ def _cmd_summary(args: argparse.Namespace) -> int:
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
+    if args.timeout is not None:
+        if args.timeout < 1:
+            print("--timeout 必须为正整数（秒）", file=sys.stderr)
+            return 2
+        if args.static_only or args.semantic is not None:
+            print("--timeout 仅用于模型接口，不能与 --static-only 或 --semantic 同用", file=sys.stderr)
+            return 2
     semantic_arg = getattr(args, "semantic", None)
     base_url = getattr(args, "base_url", None)
     model = getattr(args, "model", None)
@@ -326,6 +333,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
                     provider_id=args.provider,
                     model=model,
                     base_url=base_url,
+                    timeout_seconds=args.timeout if args.timeout is not None else 60,
                 )
             except ProviderError as exc:
                 raise SystemExit(f"模型配置错误: {exc}") from exc
@@ -336,6 +344,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
     only_rules = set(args.rules) if args.rules else None
     engine = RuleEngine(cfg, supply_client=supply_client)
     report = engine.run(snapshot, semantic=semantic, only_rules=only_rules)
+    if report.semantic_degraded and not args.static_only:
+        print(f"语义降级提示: {report.semantic_degraded_reason}", file=sys.stderr)
     baseline = None
     if semantic.is_model_driven:
         electrical = {r.rule_id for r in engine.rules if r.category == "electrical"}
@@ -355,7 +365,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
         target = Path(args.html)
         if target.suffix.lower() != ".html" or (args.output and Path(args.output).resolve() == target.resolve()):
             raise SystemExit("--html 请指定独立的 .html 文件")
-        target.write_text(render_html(snapshot, report, baseline, args.offline_supply), encoding="utf-8")
+        target.write_text(render_html(snapshot, report, baseline, args.offline_supply,
+                                      static_only=args.static_only), encoding="utf-8")
     rendered = format_check_report(report, as_json=args.json)
 
     if args.output:
@@ -557,6 +568,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--provider", default=None, help="指定 AI 模型厂商 ID")
     p_chk.add_argument("--base-url", default=None, help="自定义 OpenAI 兼容端点 Base URL，如 http://127.0.0.1:11434/v1")
     p_chk.add_argument("--model", default=None, help="覆盖默认模型名称")
+    p_chk.add_argument("--timeout", type=int, metavar="SECONDS",
+                       help="模型接口读超时（正整数秒，默认 60），仅用于在线语义标注")
     p_chk.add_argument("--rules", nargs="*", default=None, help="只运行指定规则 ID")
     p_chk.add_argument("--html", metavar="FILE", help="另存离线交互板图与电气告警对照报告")
     p_chk.add_argument("--json", action="store_true", help="输出 JSON")

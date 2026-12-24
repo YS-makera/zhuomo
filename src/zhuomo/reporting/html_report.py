@@ -33,11 +33,14 @@ def _board_svg(board):
     for outline in board.outlines:
         path = " ".join(f"{x},{-y}" for x, y in outline.points_mm)
         shapes.append(f'<polyline points="{path}" fill="none" stroke="#a8dacc" stroke-width=".12"/>')
+    # 位号最后绘制，鼠标事件仍交给下方的定位点。
+    shapes.append('<g id="pins"></g><g id="designators" pointer-events="none">')
     for c in board.components:
         points.append((c.x_mm, c.y_mm))
         shapes.append(f'<text x="{c.x_mm}" y="{-c.y_mm}" text-anchor="middle" font-size=".84" '
                       f'fill="white" stroke="#10272b" stroke-width=".24" paint-order="stroke">'
                       f'{escape(c.designator)}</text>')
+    shapes.append("</g>")
     xs, ys = zip(*(points or [(0, 0), (10, 10)]))
     w, h = max(1, max(xs)-min(xs)), max(1, max(ys)-min(ys))
     margin = max(w, h) * .065
@@ -45,7 +48,8 @@ def _board_svg(board):
     return " ".join(map(str, view)), "".join(shapes)
 
 
-def render_html(board: BoardSnapshot, report: CheckReport, baseline: CheckReport | None, offline: bool) -> str:
+def render_html(board: BoardSnapshot, report: CheckReport, baseline: CheckReport | None, offline: bool,
+                *, static_only: bool = False) -> str:
     def row(f, state):
         return dict(rule=f.rule_id, message=f.message, suggestion=f.suggestion, severity=f.severity,
                     state=state, fixable=f.fixable, points=[[p.x_mm, -p.y_mm] for p in f.coordinates_mm])
@@ -56,6 +60,7 @@ def render_html(board: BoardSnapshot, report: CheckReport, baseline: CheckReport
     view, svg = _board_svg(board)
     data = dict(name=board.project_path.name, count=len(report.findings), parts=len(board.components),
                 layers=board.layer_count, mode=report.mode, offline=offline, rows=rows,
+                degraded=report.semantic_degraded and not static_only,
                 reason=report.semantic_degraded_reason, notes=report.semantic_context.notes or [],
                 reviews=list(report.review_items or []), evidence=report.semantic_context.evidence_lines(),
                 compared=baseline is not None, rules=report.stats.get("rules_executed", 0))
@@ -74,6 +79,10 @@ main{max-width:1480px;margin:auto;padding:24px 4vw}header,.bar,nav,footer{displa
 header{border-bottom:1px solid #ccd8d6;padding-bottom:15px}header b{font-size:19px}header i{width:25px;height:25px;background:#007663;transform:rotate(45deg);border:5px double white;border-radius:5px}
 small,footer,.muted{color:#5a7372}small{font-size:12px}header small{margin-left:auto}h1{font-size:clamp(19px,2vw,28px);margin:22px 0 4px}
 .bar{margin-bottom:18px}.bar strong{font-size:21px}.tag{background:#d8eee7;color:#065e50;border-radius:6px;padding:3px 9px}
+#degradation{margin:0 0 16px;padding:10px 14px;border-left:4px solid #b26013;background:#fff2dc;color:#80440b;overflow-wrap:anywhere}
+#source.warn{background:#ffebca;color:#80440b}
+#empty{text-align:center;padding:34px 15px;color:#45645e}#empty button{display:block;margin:12px auto;color:#006652}
+button:disabled{cursor:default;opacity:.55}
 section{display:grid;grid-template-columns:1.55fr 1fr;gap:16px}
 article,aside{border-radius:16px;overflow:hidden;background:white;border:1px solid #dbe3e0}
 article{background:#10282a;color:white;display:flex;flex-direction:column}
@@ -95,17 +104,18 @@ summary{cursor:pointer;font-weight:bold}#notes{white-space:pre-wrap}#notes,#revi
 <main>
 <header><i></i><b>琢磨 Zhuomo</b> / 投板前检查 <small>离线报告　·　只读</small></header>
 <h1 id="project"></h1><div class="bar"><strong id="count"></strong><span id="source" class="tag"></span><span id="meta" class="muted"></span></div>
+<div id="degradation" role="status" hidden></div>
 <details id="review" open style="background:#fff5df;border:1px solid #edd7a7">
 <summary id="reviewTitle"></summary><ul id="reviewList"></ul></details>
 <section>
 <article><nav><b>PCB 定位图</b><div><button id="zoom">聚焦选中</button> <button id="reset">全板</button></div></nav>
-<div class="canvas"><svg id="pcb" viewBox="@VIEW@" xmlns="http://www.w3.org/2000/svg">@BOARD@<g id="pins"></g></svg></div>
+<div class="canvas"><svg id="pcb" viewBox="@VIEW@" xmlns="http://www.w3.org/2000/svg">@BOARD@</svg></div>
 <footer><span>● 顶层走线　<span style="color:#92adff">● 其他层</span>　<span style="color:#f1ce84">■ 焊盘</span></span>位置示意 · 单位 mm</footer>
 <div id="detail"><small id="rule"></small><div id="msg"></div><p id="tip"></p></div></article>
 <aside><nav><b id="title"></b><span class="muted" id="delta"></span></nav>
 <nav><input type="search" id="search" placeholder="搜索位号、网络或规则" aria-label="搜索告警">
 <select id="filter" aria-label="筛选"><option value="">全部记录</option><option>差异</option><option>仅语义</option><option>仅静态</option><option>可预览修复</option><option>错误</option><option>警告</option><option>提示</option></select></nav>
-<div id="list"></div></aside></section>
+<div id="empty" role="status" hidden></div><div id="list"></div></aside></section>
 <details open><summary>检查依据与限制</summary><p id="notes"></p>
 <span class="muted">板图省略覆铜与部分图元，坐标以 EDA 为准。修复需另行预览和确认。告警差异未经人工判定，不能据此计算准确率。本报告未运行原生 DRC。</span></details>
 </main>
@@ -116,7 +126,13 @@ const box=el('pcb').getAttribute('viewBox').split(' ').map(Number), size=Math.ma
 const labels={warning:'警告',info:'提示',error:'错误'}, labelOf=s=>labels[s]||s, diff=r=>r.state.startsWith('仅');
 const total=state=>data.rows.filter(r=>r.state===state).length;
 put('project',data.name);put('count',data.count+' 条当前告警');
-put('source',({static:'静态规则',ai:'模型接口','host-agent':'宿主 Agent'})[data.mode]+(data.reason&&data.compared?' · 输入有降级':''));
+const source=({static:'静态规则',ai:'模型接口','host-agent':'宿主 Agent'})[data.mode]||data.mode;
+put('source',source+(data.degraded?' · 语义降级':''));
+if(data.degraded){
+ el('source').classList.add('warn');
+ el('degradation').hidden=false;
+ put('degradation',data.reason);
+}
 put('meta',data.parts+' 颗器件　/　'+data.layers+' 层　/　'+data.rules+' 条规则　/　'+(data.offline?'未联网查料':'已启用联网查料'));
 put('delta',data.compared?'电气对照　仅语义 '+total('仅语义')+'　仅静态 '+total('仅静态'):'无语义对照');
 el('review').hidden=!data.reviews.length;
@@ -126,23 +142,37 @@ for(const item of data.reviews){
 }
 put('notes',[...new Set([data.reason,...data.evidence,...data.notes].filter(Boolean))].join('\n')||'本次检查没有额外备注。');
 let selected,visible=[],zoom=false;
+const emptyMessage=data.rows.length?'没有匹配的记录':'本次检查未发现告警';
+const refs=Array.from(el('designators').children,node=>({node,bounds:node.getBBox()}));
+function placeLabels(points,radius,top){
+ for(const {node,bounds:b} of refs){
+   const hit=points.find(([x,y])=>x>=b.x-radius&&x<=b.x+b.width+radius&&y>=b.y-radius&&y<=b.y+b.height+radius);
+   if(!hit){node.removeAttribute('transform');continue}
+   const above=hit[1]-radius-b.height;
+   const y=above>top?above:hit[1]+radius;
+   node.setAttribute('transform','translate(0 '+(y-b.y)+')');
+ }
+}
 function select(r,scroll=false){
  selected=r;
  const p=r?.points[0], view=zoom&&p?[p[0]-size*.15,p[1]-size*.15,size*.3,size*.3]:box;
  el('pcb').setAttribute('viewBox',view.join(' '));el('pins').replaceChildren();
+ el('zoom').disabled=!p;
+ const selectedRadius=Math.max(view[2],view[3])*.018;
+ placeLabels(r?.points||[],selectedRadius*1.25+.5,view[1]);
  for(const [i,v] of visible.entries()){
    const btn=el('list').children[i];btn.classList.toggle('active',r===v);
    if(scroll&&r===v)btn.scrollIntoView({block:'nearest'});
    for(const [x,y] of v.points){
      const pin=document.createElementNS('http://www.w3.org/2000/svg','circle');
-     const radius=Math.max(view[2],view[3])*(v===r ? 0.018:.009);
-     for(const [key,value] of Object.entries({cx:x,cy:y,r:radius,stroke:v===r?'white':'#ffc581',
-       fill:v===r?'#ff6549':'#faad52','fill-opacity':v===r ? 0.85:.35,'stroke-width':radius*.22,class:'pin'}))pin.setAttribute(key,value);
+     const radius=v===r?selectedRadius:selectedRadius/2;
+     for(const [key,value] of Object.entries({cx:x,cy:y,r:radius,stroke:v===r?'#ff7959':'#ffc581',
+       fill:v===r?'#ff6549':'#faad52','fill-opacity':v===r ? 0.16:.35,'stroke-width':radius*.24,class:'pin'}))pin.setAttribute(key,value);
      pin.onclick=()=>select(v,true);el('pins').append(pin);
    }
  }
  put('rule',r?r.rule+(p?'　X '+p[0].toFixed(2)+'　Y '+(-p[1]).toFixed(2)+' mm':''):'');
- put('msg',r?r.message:'没有匹配的记录');
+ put('msg',r?r.message:emptyMessage);
  put('tip',r?(r.state==='仅静态'?'仅静态检查提示，需人工核对。':'')+r.suggestion:'');
 }
 function refresh(){
@@ -150,6 +180,19 @@ function refresh(){
  visible=data.rows.filter(r=>(r.rule+r.message).toLowerCase().includes(q)&&(!f||f===r.state||f===labelOf(r.severity)||
   (f==='差异'&&diff(r))||(f==='可预览修复'&&r.fixable)));
  put('title','检查记录 · '+visible.length);el('list').replaceChildren();
+ el('list').hidden=!visible.length;
+ el('empty').hidden=!!visible.length;
+ if(!visible.length){
+   zoom=false;
+   put('empty',emptyMessage);
+   if(data.rows.length){
+     const clear=document.createElement('button');
+     clear.textContent='清除搜索和筛选';
+     clear.onclick=()=>{el('search').value='';el('filter').value='';refresh();el('search').focus()};
+     el('empty').append(clear);
+   }
+ }
+ el('search').disabled=el('filter').disabled=!data.rows.length;
  for(const [i,r] of visible.entries()){
    const b=document.createElement('button'), badge=document.createElement('span');
     b.className='item '+r.severity;badge.textContent=String(i+1).padStart(2,'0')+'　'+labelOf(r.severity)+'　'+r.state+(r.fixable?'　可预览修复':'');

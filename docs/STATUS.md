@@ -10,13 +10,15 @@
 
 ## 进度
 
+- 2026-12-24 阶段五第一轮。新增 `check --timeout` 和标准错误、HTML 降级提醒。修复全部跳过误报预览、零告警与筛选为空共用文案、R1 位号遮挡。177 项单测与 12 个 Golden 用例通过。阶段五源码哈希前缀 `ec5ecdde`，提示词与 555 摘要保持不变。六份历史回答离线回放均无降级。接下来由 DSH 独立复核，继续完善线宽建议的依据与人工确认，并安排外部试用。
+
 - 2026-12-24 Codex 复核 `0ae1c3a`，详见学习仓 21 号横向报告。Batch 3 共 8 份记录，7 份可评分，六家各有一个模型在 555-v1 得 5/5，另有千问 4/5 和 Google 429。离线检查同一块板，采用 0.5 mm 或 0.8 mm 阈值分别得到 3 条或 48 条告警，差额为 45 段 0.508 mm 走线。演示要区分模型建议和工程确认，显式指定已验证模型并核对降级状态。
 
 - 2026-12-24 Codex 复核 `1fbdd0d`。累计实测 3/6 家，其中 2 家达到五项要求。Batch 3 只测了 DeepSeek 和月之暗面，两份原始回答回放均 5/5。通义两次失败来自 Batch 2。演示时请核对 `semantic_source` 和 `semantic_degraded`，`providers --timeout` 只作用于验证命令。`check` 仍用 60 秒，模拟超时后返回静态结果并正常退出。待评估检查命令超时选项。
 
 - 2026-12-24 模拟评委验收。两次从公开仓库克隆 `4d0fd8b`，单测 169、Golden 12 均通过。离线合成板预览哈希未变，写后告警 3 → 0，阻塞跳过和注入回滚通过。[核验入口](评审快速核验入口.md)已区分安装与演示耗时，补齐虚拟环境和复检命令。待独立用户复验。Batch 2 收口后处理全部跳过时显示“仅预览”、空报告提示和 R1 标记遮字。
 
-- 阶段：阶段 4 多模型厂商兼容性实测。截止 2027-02-12，内控线 2027-01-25
+- 阶段：阶段 5 交付与试用准备。截止 2027-02-12，内控线 2027-01-25
 - 分层包括 rules / fixer / ai / eda / reporting / cli。
 - 实现程度：12 条检查规则、5 类自动修复、5 道安全保险（dry-run / 备份 / 局部退让 / 零差异校验 / DRC 恶化回滚）
 - 远程仓库：公开仓 https://github.com/YS-makera/zhuomo （2026-12-14 建成，首批 14 条提交已推送）
@@ -26,11 +28,11 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 170 tests ... OK
+Ran 177 tests ... OK
 Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
-以本页 2026-12-22 实测为当前基线，覆盖原 35 项和 10 个用例。交互报告入口为 check --html。providers 默认只验证字段与连接。加 `--benchmark 555` 可核对五项预标注，仍需单独人工复核。
+以 2026-12-24 阶段五首轮回归为当前基线。交互报告入口为 check --html。providers 默认只验证字段与连接。加 `--benchmark 555` 可核对五项预标注，仍需单独人工复核。
 
 ## 已完成
 
@@ -144,7 +146,7 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 
 ## 下一步（按优先级）
 
-1. **阶段 4 多模型厂商兼容性实测（Batch 3）**：官方已测 6/6 家、通过 6/6 家（DeepSeek `deepseek-flash`、月之暗面 `kimi-k3.1-pro`、通义千问 `qwen3.8-max`、智谱 `glm-5.4`、MiniMax `MiniMax-M4`、Google `gemini-3.5-flash` 均 5/5；通义 `qwen4-max` 4/5 与 Batch 2 两次未通过，Google `gemini-pro-latest` 429）。下一步按 18/19 号计划出 1-5 前的横向汇总，并做外部未参与开发试用者复验；Batch 3 冻结期间不改 `.py`，除非再次发现必须修复的兼容问题。
+1. **阶段 4 多模型厂商兼容性实测（Batch 3）**：官方已测 6/6 家、通过 6/6 家（DeepSeek `deepseek-flash`、月之暗面 `kimi-k3.1-pro`、通义千问 `qwen3.8-max`、智谱 `glm-5.4`、MiniMax `MiniMax-M4`、Google `gemini-3.5-flash` 均 5/5；通义 `qwen4-max` 4/5 与 Batch 2 两次未通过，Google `gemini-pro-latest` 429）。学习仓 21 号横向报告已归档。Batch 3 以 `0ae1c3a` 留存，阶段五后续在线测试另开批次。
 2. **阶段 5 社区试用与演示视频**：在干净环境按 README 复现并开放试用收集反馈；录 5~8 分钟演示视频（终端可见，含阻塞跳过与 DRC 恶化逐字节回滚，带 `#嘉立创EDA AI生态热身赛`）。
 3. **S1 可选优化（低优先）**：当前保留 `geometry_suspect` 铺铜全局保守跳过策略，仅在边界可信时再考虑按距离缩小阻断范围。
 4. **（P1，下一个代码批次）`check` 语义调用超时与 3 个 UI 项**：`check` 仍用 60 秒读超时（`cli.py:325`），超时降级为静态语义（`semantic_source=static`、`semantic_degraded=true`），演示时先核对这两个字段；下一次代码变更时评估给 `check` 加 `--timeout` 与降级回归，同时处理 20 号记录的 3 个 P1（全部跳过显示「仅预览」、空报告提示、R1 高亮遮字）。

@@ -85,9 +85,18 @@ def format_fix_report(report: FixReport, as_json: bool = False) -> str:
     if as_json:
         return json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
 
-    mode_label = "已写入落盘" if report.applied else ("已回滚" if report.rolled_back else "仅预览（Dry-run，未修改文件）")
-    if report.rollback_reason and not report.rolled_back:
+    if report.rolled_back:
+        mode_label = "已回滚"
+    elif report.rollback_reason:
         mode_label = "已中止，请核对原因与备份"
+    elif report.applied:
+        mode_label = "已写入落盘"
+    elif not report.apply_requested:
+        mode_label = "仅预览（Dry-run，未修改文件）"
+    elif report.operations and all(op.status == "skipped" for op in report.operations):
+        mode_label = "已请求写入，全部跳过（未修改文件）"
+    else:
+        mode_label = "已请求写入，无可执行的修复操作（未修改文件）"
     lines: list[str] = [
         "# 琢磨 Zhuomo 修复报告",
         f"- 工程: `{report.project_path}`",

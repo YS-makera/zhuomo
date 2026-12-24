@@ -386,10 +386,12 @@ class FixReport:
     rolled_back: bool = False
     rollback_reason: str | None = None
     fix_log_path: str | None = None
+    apply_requested: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "project_path": self.project_path,
+            "apply_requested": self.apply_requested,
             "applied": self.applied,
             "backup_path": self.backup_path,
             "untouched_verified": self.untouched_verified,
