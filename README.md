@@ -288,14 +288,14 @@ py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepse
 
 | 厂商 | 单厂商参数 | 密钥环境变量 | 实测 |
 | --- | --- | --- | --- |
-| DeepSeek | `--provider deepseek` | `DEEPSEEK_API_KEY` | Batch 1（2026-12-22）：`deepseek-flash`，传输成功，字段未通过，4/5（线宽多出 GND）；Batch 2（提示词已明示不含地网）：`deepseek-flash`，10.702s，字段有效，5/5，DSH 复核通过 |
+| DeepSeek | `--provider deepseek` | `DEEPSEEK_API_KEY` | Batch 1（2026-12-22）：`deepseek-flash`，传输成功，字段未通过，4/5（线宽多出 GND）；Batch 2（提示词已明示不含地网）：`deepseek-flash`，10.702s，字段有效，5/5，DSH 复核通过；同厂另测 `deepseek-v4-pro` 5/5（228.157s，官方 API） |
 | Google | `--provider google` | `GEMINI_API_KEY` | 待测 |
 | 通义千问 | `--provider qwen` | `DASHSCOPE_API_KEY` | Batch 2（2026-12-24）：`qwen-plus` 12.862s，字段有效，4/5（误报 `CC1/CC2/TMR/CONT/OUT` 为高速网）；`qwen-max` 9.577s，字段未通过，1/5（`target_pin` 写 `"4,8"`/`"8,4"` 未排除 CE/RESET，线宽返回字符串 `"0.5"`），均未通过 |
 | 智谱 AI | `--provider zhipu` | `ZHIPU_API_KEY` | 待测 |
 | 月之暗面 | `--provider moonshot` | `MOONSHOT_API_KEY` | 待测 |
 | MiniMax | `--provider minimax` | `MINIMAX_API_KEY` | 待测 |
 
-> 补充（2026-12-24，**非厂商官方 API，不计通过家数**）：本机用阿里云百炼 Token Plan 网关（`maas.qianwenaiapi.com/compatible-mode/v1`）在进程内临时替换 base URL，同一 Batch 2 下 `qwen4-max`、`glm-5.4`、`kimi-k2.7-code` 均 5/5、字段有效；`kimi-k2.6` 4/5、`MiniMax-M2.5` 2/5，`qwen3.8-max` 超时。明细见学习仓 `docs/phase4_555.md`「网关补充实测」。
+> 补充（2026-12-24，**非厂商官方 API，不计通过家数**）：本机用阿里云百炼 Token Plan 网关（`maas.qianwenaiapi.com/compatible-mode/v1`）在进程内临时替换 base URL，同一 Batch 2 下 `qwen4-max`、`qwen3.8-max`（180s 超时放宽后）、`glm-5.4`、`glm-5.3-prime`、`kimi-k2.7-code` 均 5/5、字段有效；`kimi-k2.6` 4/5、`MiniMax-M2.5` 2/5，其余尝试的 id 多 HTTP 400。默认 60 秒读超时会截断思考型模型（`qwen3.8-max` 首次即超时）。明细见学习仓 `docs/phase4_555.md`「网关补充实测」。
 
 ## 开源广场真实工程实测对照
 

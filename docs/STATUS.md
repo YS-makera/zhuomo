@@ -28,6 +28,8 @@ Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall
 
 ## 已完成
 
+**2026-12-24 16:06 继续测试：网关第二批 + DeepSeek 官方另测**。网关补充（非官方 API，不计通过数）：`qwen3.8-max` 默认 60s 读超时失败、放宽到 180s 后 **5/5**（165.469s）；`glm-5.3-prime` **5/5**（45.062s）；`kimi-k3`、`kimi/kimi-k3.1-pro`、`MiniMax/MiniMax-M2.1` 等 HTTP 400。DeepSeek 官方 API 同厂另测 `deepseek-v4-pro` **5/5**（228.157s，`VBUS/VBAT 0.6mm`，记录 `reports/provider_verification/deepseek_20261224_160427_694015.json`）。观察：`OpenAICompatClient` 默认 60 秒读超时会截断思考型模型，建议加可配置 `--timeout`。官方口径仍为已测 2/6 家、通过 1/6 家。明细见学习仓 `docs/phase4_555.md`。
+
 **2026-12-24 15:43 网关补充 Batch 2 实测（非官方 API，不计通过家数）**。本机没有智谱/月之暗面/MiniMax/Google 官方 Key，只有百炼 Token Plan 网关（`QWEN_TOKEN_PLAN_CN_API_KEY`）；进程内把各 provider 的 base URL 临时指向 `https://maas.qianwenaiapi.com/compatible-mode/v1`（不改代码、判分、提示词；同 Batch 2 哈希 `39b67e10…`/`716ee99d…`/`192e8ef7…`）：`qwen4-max` 5/5（29.452s）、`glm-5.4` 5/5（30.186s）、`kimi-k2.7-code` 5/5（27.625s），均 `validation_ok=true`、`ok=true`；`kimi-k2.6` 4/5（rails 多列 10 条信号网）、`MiniMax-M2.5` 2/5（C2→U1.8 错配等）、`kimi-k3.1-pro` 与 5 个 `MiniMax/*` id HTTP 400、`qwen3.8-max` 60s 超时。官方口径仍为「已测 2/6 家、通过 1/6 家」。证据在 `reports/provider_verification/`，明细见学习仓 `docs/phase4_555.md`。
 
 **2026-12-24 15:33 通义千问 `qwen-max` Batch 2 另测（1/5 未通过，已测 2/6 家、通过 1/6 家）**。耗时 9.577 秒，三项哈希与 Batch 2 一致，记录 `reports/provider_verification/qwen_20261224_153346_236952.json`。`transport_ok=true`、`validation_ok=false`、`ok=false`，仅 `critical_nets=[]` 正确：模型未排除 CE(pin8) 与 RESET(pin4)，将 `target_pin` 写成 `"4,8"` / `"8,4"` 致 3 组配对全部被拒，且线宽返回字符串 `"0.5"` 而非 JSON 数值。留档不计通过。
