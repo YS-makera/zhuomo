@@ -25,6 +25,7 @@ class ProviderSpec:
     base_url: str
     env_var: str
     default_model: str
+    temperature: float | None = 0.1
 
 
 PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
@@ -62,6 +63,7 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
         base_url="https://api.moonshot.cn/v1",
         env_var="MOONSHOT_API_KEY",
         default_model="moonshot-v1-8k",
+        temperature=1.0,
     ),
     "minimax": ProviderSpec(
         id="minimax",
@@ -125,21 +127,26 @@ class OpenAICompatClient:
     def is_configured(self) -> bool:
         return bool(self.api_key.strip()) or self._has_custom_base_url
 
-    def chat_json(self, system_prompt: str, user_prompt: str, temperature: float = 0.1) -> dict[str, Any]:
+    def chat_json(
+        self, system_prompt: str, user_prompt: str, temperature: float | None = None
+    ) -> dict[str, Any]:
         self.transport_ok = False
         self.returned_model = None
         if not self.is_configured:
             raise ProviderError(f"未配置 {self.spec.env_var}，无法调用 {self.spec.display_name}")
+        if temperature is None:
+            temperature = self.spec.temperature
 
         url = f"{self.base_url}/chat/completions"
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
-            "temperature": temperature,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
         }
+        if temperature is not None:
+            payload["temperature"] = temperature
         headers = {"Content-Type": "application/json"}
         if self.api_key.strip():
             headers["Authorization"] = f"Bearer {self.api_key.strip()}"
@@ -191,6 +198,7 @@ def verify_provider(
     task: str | None = None,
     dry_run: bool = False,
     replay: dict[str, Any] | None = None,
+    timeout_seconds: int = 60,
 ) -> dict[str, Any]:
     """Run one provider, or inspect the benchmark offline without producing live evidence."""
     from zhuomo.ai.semantic import SEMANTIC_PROMPT, validate_semantic_payload
@@ -201,12 +209,18 @@ def verify_provider(
         raise ValueError("离线回放需指定任务且不能指定厂商或预检")
     if replay is None and provider_id is None:
         raise ValueError("缺少待验证厂商")
-    client = OpenAICompatClient(provider_id=provider_id, model=model) if provider_id else None
+    client = (
+        OpenAICompatClient(provider_id=provider_id, model=model, timeout_seconds=timeout_seconds)
+        if provider_id
+        else None
+    )
     record: dict[str, Any] = {
         "mode": "replay" if replay is not None else "dry_run" if dry_run else "skipped",
         "benchmark": "555-v1" if task else None,
         "provider": provider_id,
         "display_name": client.spec.display_name if client else "离线回放",
+        "endpoint": client.base_url if client else None,
+        "timeout_seconds": client.timeout_seconds if client else None,
         "model": client.model if client else None,
         "returned_model": None,
         "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),

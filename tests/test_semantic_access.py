@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.golden.generator import GoldenSpec, create_synthetic_eprj3, default_test_supply_client
-from zhuomo.ai.providers import OpenAICompatClient
+from zhuomo.ai.providers import OpenAICompatClient, verify_provider
 from zhuomo.ai.semantic import build_circuit_summary, validate_semantic_payload
 from zhuomo.eda.eprj3_parser import load_project_snapshot
 from zhuomo.models import BoardSnapshot, ComponentInfo, PadInfo, SemanticContext
@@ -348,6 +348,43 @@ class SemanticAccessTests(unittest.TestCase):
         self.assertEqual(captured["url"], "http://127.0.0.1:11434/v1/chat/completions")
         self.assertEqual(captured["payload"]["model"], "qwen2.5:7b")
         self.assertNotIn("authorization", captured["headers"])
+
+    def test_p3_moonshot_temperature_and_provider_record_fields(self) -> None:
+        """Moonshot kimi-k3 series requires temperature=1; other providers keep 0.1."""
+        captured: dict[str, object] = {}
+
+        class _FakeResp:
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                body = {"choices": [{"message": {"content": '{"critical_nets": []}'}}]}
+                return json.dumps(body).encode("utf-8")
+
+        def _fake_urlopen(req, timeout=60):
+            captured["payload"] = json.loads(req.data.decode("utf-8"))
+            captured["timeout"] = timeout
+            return _FakeResp()
+
+        with mock.patch.dict(os.environ, {"MOONSHOT_API_KEY": "test-key"}, clear=False):
+            client = OpenAICompatClient(provider_id="moonshot", model="kimi-k3.1-pro")
+            with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                res = client.chat_json("sys", "usr")
+        self.assertEqual(res, {"critical_nets": []})
+        self.assertEqual(captured["payload"]["temperature"], 1.0)
+
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test-key"}, clear=False):
+            client = OpenAICompatClient(provider_id="deepseek", model="deepseek-flash")
+            with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                client.chat_json("sys", "usr")
+        self.assertEqual(captured["payload"]["temperature"], 0.1)
+
+        rec = verify_provider("deepseek", {}, dry_run=True, timeout_seconds=180)
+        self.assertEqual(rec["timeout_seconds"], 180)
+        self.assertEqual(rec["endpoint"], "https://api.deepseek.com/v1")
 
 
 if __name__ == "__main__":

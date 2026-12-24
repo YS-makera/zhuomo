@@ -1,7 +1,7 @@
 # 琢磨 Zhuomo
 
 [![CI](https://github.com/YS-makera/zhuomo/actions/workflows/ci.yml/badge.svg)](https://github.com/YS-makera/zhuomo/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-169%20passed%20%7C%2012%20Golden%20100%25-brightgreen)
+![Tests](https://img.shields.io/badge/tests-170%20passed%20%7C%2012%20Golden%20100%25-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -15,8 +15,8 @@
 
 > **当前版本状态（Public Beta · 公开测试中）**
 > - **已验证可用**：12 条投板前只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告（`check --html`）、零配置宿主 Agent Skill（`summary` + `--semantic`）、免 Key 嘉立创 SMT / LCSC 实时查料（含并发预取与熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
-> - **实测证据**：自动化 `169 tests OK` + Golden `12/15/0/0`；[三块开源广场真板对照](#开源广场真实工程实测对照)已完成三轮几何修复复测与人工工程复核（687 段供电线宽召回 **`37.7% → 96.2%`**，内电层面积与 EDA 导出 Gerber 交叉校验 `871.3 vs 867.7 mm²`）；555 临时副本已用 EDA `4.1.128` 原生 `pcb_Drc.checkDetailed` 实测覆盖全部 5 类自动修复与回滚。
-> - **进行中与使用边界**：[阶段四多模型实测](#多模型厂商实测记录)已锁定 `555-v1` 固定任务；当前已测 2/6 家、通过 **1/6** 家（DeepSeek Batch 2 5/5 通过，Batch 1 4/5 留档；通义千问 `qwen-plus` Batch 2 字段有效、4/5 误报高速关键网未通过），其余 4 家待测（同厂商只计一次）。自动写盘建议先在工程副本验证，完整边界见 [当前状态与边界](#当前状态与边界)。
+> - **实测证据**：自动化 `170 tests OK` + Golden `12/15/0/0`；[三块开源广场真板对照](#开源广场真实工程实测对照)已完成三轮几何修复复测与人工工程复核（687 段供电线宽召回 **`37.7% → 96.2%`**，内电层面积与 EDA 导出 Gerber 交叉校验 `871.3 vs 867.7 mm²`）；555 临时副本已用 EDA `4.1.128` 原生 `pcb_Drc.checkDetailed` 实测覆盖全部 5 类自动修复与回滚。
+> - **进行中与使用边界**：[阶段四多模型实测](#多模型厂商实测记录)已锁定 `555-v1` 固定任务；**官方已测 3/6 家、通过 2/6 家**（Batch 3：DeepSeek `deepseek-flash`、月之暗面 `kimi-k3.1-pro` 均 5/5；通义千问 Batch 2 `qwen-plus` 4/5、`qwen-max` 1/5 未通过；Batch 1 4/5 留档），其余 3 家（智谱 / MiniMax / Google）待测（同厂商只计一次）。自动写盘建议先在工程副本验证，完整边界见 [当前状态与边界](#当前状态与边界)。
 
 ## 先看一块板
 
@@ -271,13 +271,13 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 已完成核心代码与回退机制，待多厂商实测 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板与 555 临时副本（EDA 4.1.128 原生 DRC）均已覆盖全部 5 类：丝印（1→0，DRC 0→0）、板框（0.508 mm POLY 补齐，DRC 0→0）、过孔（S2 同网过孔/焊盘断连拦截 + 安全对照 1→0，DRC 0→0）、孤立走线（1→0，DRC 0→0 + 异常回滚）、料号补填（未确认退让 + `R1=C23186` 1→0，无新增 DRC） | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（169 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（170 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 已完成首轮、三轮几何复测及遗留项人工工程复核；误报仅按指定网络线宽基准统计 | `zhuomo check <proj> [--static-only]` |
-| 多模型厂商同一任务兼容性实测与验证留档 | 进行中：已测 2/6 家、通过 1/6 家（DeepSeek Batch 2 5/5 通过；通义千问 `qwen-plus` 4/5 未通过） | `zhuomo providers --verify <proj> --benchmark 555` |
+| 多模型厂商同一任务兼容性实测与验证留档 | 进行中：官方已测 3/6 家、通过 2/6 家（DeepSeek、月之暗面 Batch 3 5/5 通过；通义千问 `qwen-plus` 4/5 未通过） | `zhuomo providers --verify <proj> --benchmark 555` |
 
 ## 多模型厂商实测记录
 
-已固定 555 呼吸灯板语义任务 `555-v1`，**已测 2/6 家，通过 1/6 家（DeepSeek，Batch 2 5/5）**。使用同一份 21 器件、15 个有名网络的完整摘要。先预检，再指定一家实测。示例中的 `$board` 为本地 555 工程路径。CLI 从进程环境读取密钥。
+已固定 555 呼吸灯板语义任务 `555-v1`，**官方已测 3/6 家，通过 2/6 家（DeepSeek、月之暗面，Batch 3 5/5）**。使用同一份 21 器件、15 个有名网络的完整摘要。先预检，再指定一家实测。示例中的 `$board` 为本地 555 工程路径。CLI 从进程环境读取密钥。
 
 ```powershell
 py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --dry-run
@@ -288,16 +288,17 @@ py -3.12 -m zhuomo providers --verify "$board" --benchmark 555 --provider deepse
 
 - `--dry-run` 不发请求，退出码 0 表示输入匹配。离线 `--replay` 读取语义 JSON 对象。两者均不生成厂商实测记录。
 - 实测可加 `--model` 选择该厂商的具体模型。不指定 `--provider` 时会尝试所有已配置厂商。省略 `--benchmark` 时只验证通用语义接口与字段。
+- 实测可加 `--timeout` 设单次请求读超时（秒，默认 60；思考型模型建议 180）；记录会写入 `endpoint` 与 `timeout_seconds`。月之暗面 `kimi-k3`/`kimi-k3.1-pro` 只接受 `temperature=1`，已按厂商内置。
 - [五项预标注检查](src/zhuomo/ai/benchmark.py)逐项核对 C1 → U2.4 VBUS、C5 → U1.8 VBAT、无错误或重复配对、无高速关键网、VBUS 和 VBAT 的数值线宽。根据原始回答核对，排除程序推断脚号得分。C2 → U2.5 BAT 为可选项。线宽只查数值范围，仍需人工核实负载和理由。
 - 查看 `reports/provider_verification/` 下的本地记录。分开核对 `transport_ok`、`validation_ok`、`task.checks` 和人工结论。对照源码、提示词、摘要三项 SHA-256，记录请求模型、服务端返回模型与实测命令。缺少精确版本时注明待核。同厂商只计一次。
 
 | 厂商 | 单厂商参数 | 密钥环境变量 | 实测 |
 | --- | --- | --- | --- |
-| DeepSeek | `--provider deepseek` | `DEEPSEEK_API_KEY` | Batch 1（2026-12-22）：`deepseek-flash`，传输成功，字段未通过，4/5（线宽多出 GND）；Batch 2（提示词已明示不含地网）：`deepseek-flash`，10.702s，字段有效，5/5，DSH 复核通过；同厂另测 `deepseek-v4-pro` 5/5（228.157s，官方 API） |
+| DeepSeek | `--provider deepseek` | `DEEPSEEK_API_KEY` | Batch 1（2026-12-22）：`deepseek-flash`，传输成功，字段未通过，4/5（线宽多出 GND）；Batch 2：`deepseek-flash`，10.702s，5/5 通过；**Batch 3（2026-12-24，`--timeout 180`）：`deepseek-flash` 14.266s，5/5 通过**；同厂另测 `deepseek-v4-pro` 5/5（228.157s，官方 API） |
 | Google | `--provider google` | `GEMINI_API_KEY` | 待测 |
 | 通义千问 | `--provider qwen` | `DASHSCOPE_API_KEY` | Batch 2（2026-12-24）：`qwen-plus` 12.862s，字段有效，4/5（误报 `CC1/CC2/TMR/CONT/OUT` 为高速网）；`qwen-max` 9.577s，字段未通过，1/5（`target_pin` 写 `"4,8"`/`"8,4"` 未排除 CE/RESET，线宽返回字符串 `"0.5"`），均未通过 |
 | 智谱 AI | `--provider zhipu` | `ZHIPU_API_KEY` | 待测 |
-| 月之暗面 | `--provider moonshot` | `MOONSHOT_API_KEY` | 待测 |
+| 月之暗面 | `--provider moonshot` | `MOONSHOT_API_KEY` | Batch 2 官方尝试：`kimi-k3.1-pro`/`kimi-k3` HTTP 400（`invalid temperature: only 1 is allowed`，工具固定 0.1 所致）；**Batch 3（2026-12-24，`--timeout 180`）：`kimi-k3.1-pro` 67.781s，5/5 通过**（VBUS/VBAT 各 0.8 mm） |
 | MiniMax | `--provider minimax` | `MINIMAX_API_KEY` | 待测 |
 
 ## 开源广场真实工程实测对照

@@ -22,13 +22,15 @@
 
 ```text
 py -3.12 run_tests.py
-Ran 169 tests ... OK
+Ran 170 tests ... OK
 Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall: 100.0% / All Exact Match: True
 ```
 
 以本页 2026-12-22 实测为当前基线，覆盖原 35 项和 10 个用例。交互报告入口为 check --html。providers 默认只验证字段与连接。加 `--benchmark 555` 可核对五项预标注，仍需单独人工复核。
 
 ## 已完成
+
+**2026-12-24 17:53 月之暗面官方实测与 Batch 3（已测 3/6、通过 2/6）**。月之暗面官方 API 的 `kimi-k3` / `kimi-k3.1-pro` 只接受 `temperature=1`（Batch 2 默认 0.1 返回 HTTP 400 `invalid temperature: only 1 is allowed`），思考型响应 76 秒也超过默认 60 秒读超时。改 `ProviderSpec.temperature`（仅 moonshot 设 1.0，其余 0.1 不变）、`chat_json` 按厂商默认、`verify_provider` 增 `timeout_seconds` 并写入记录 `endpoint`/`timeout_seconds`、`providers --verify` 增 `--timeout`（默认 60）后另起 Batch 3（`source_sha256=6ebeebb1…`，提示词 `716ee99d…` 与摘要 `192e8ef7…` 未变）：`kimi-k3.1-pro` 67.781s 5/5、`deepseek-flash` 14.266s 5/5，均 `ok=true`、字段有效，DSH 复核通过。`run_tests.py` 170 tests OK + Golden 12/15/0/0（新增 1 项温度/记录字段测试）。
 
 **2026-12-24 17:40 公开修订版 `fa296a3` 新克隆复现（通过）**。从 GitHub 新克隆到临时目录，按 README 虚拟环境命令：`pip install -e .` 后 `run_tests.py` → Ran 169 tests / OK、Golden 12/15/0/0、exit 0（11.3 秒）；造板 → check 3 条 → 预览哈希不变（`ED865E7A…31E3`）→ `--apply --no-drc` 3 项 applied、`untouched_verified=true` → 复检 0 条，PCB 变为 `1DC35D06…93F4`，`fix_log.json`/`.zhuomo_backups` 生成。clone 30.45s、venv+pip 16.52s。仍缺官方厂商 Key、外部未参与开发试用者复验仍待。
 
@@ -128,7 +130,7 @@ Agent 接入路径打通：新增 `zhuomo skill install [--target <dir>]` 与 `z
 
 ## 下一步（按优先级）
 
-1. **阶段 4 多模型厂商兼容性实测（Batch 2）**：当前官方已测 2/6 家、通过 1/6 家（DeepSeek 5/5 通过；通义千问官方 `qwen-plus` 4/5、`qwen-max` 1/5 未通过）。**纠偏**：停止继续通过非官方代理网关向 `reports/provider_verification/` 刷模型；优先用现成百炼官方 `DASHSCOPE_API_KEY` 测通义官方最新模型拿下 `2/6`，并依次用各家官方 Key 跑通剩余 4 家（智谱 / 月之暗面 / MiniMax / Google）。Batch 2 收口前暂不改 `.py`（`--timeout` / `endpoint` 字段留待收口后统一补），保持哈希 `39b67e10…` / `716ee99d…` 冻结。
+1. **阶段 4 多模型厂商兼容性实测（Batch 3）**：官方已测 3/6 家、通过 2/6 家（DeepSeek、月之暗面 `kimi-k3.1-pro` 5/5 通过；通义千问官方 `qwen-plus` 4/5、`qwen-max` 1/5 未通过）。Batch 3 已修月之暗面温度参数、`providers --timeout` 与记录 `endpoint`/`timeout_seconds`（`source_sha256=6ebeebb1…`，`prompt_sha256=716ee99d…` 未变）。下一步用各家官方 Key 跑通剩余 3 家（智谱 / MiniMax / Google），可选复测通义官方新模型；Batch 3 冻结期间不改 `.py`，除非再次发现必须修复的兼容问题。
 2. **阶段 5 社区试用与演示视频**：在干净环境按 README 复现并开放试用收集反馈；录 5~8 分钟演示视频（终端可见，含阻塞跳过与 DRC 恶化逐字节回滚，带 `#嘉立创EDA AI生态热身赛`）。
 3. **S1 可选优化（低优先）**：当前保留 `geometry_suspect` 铺铜全局保守跳过策略，仅在边界可信时再考虑按距离缩小阻断范围。
 

@@ -415,8 +415,12 @@ def _cmd_providers(args: argparse.Namespace) -> int:
     if args.model and not args.provider:
         print("--model 须指定单一 --provider", file=sys.stderr)
         return 2
-    if not args.verify and (args.model or args.benchmark or args.dry_run or args.replay is not None):
-        print("预检、模型选择和任务核对须指定 --verify 工程", file=sys.stderr)
+    if args.timeout < 1:
+        print("--timeout 必须为正整数（秒）", file=sys.stderr)
+        return 2
+    if not args.verify and (args.model or args.benchmark or args.dry_run or args.replay is not None
+                            or args.timeout != 60):
+        print("预检、模型选择、任务核对和自定义超时须指定 --verify 工程", file=sys.stderr)
         return 2
     if args.verify:
         replay = None
@@ -440,7 +444,8 @@ def _cmd_providers(args: argparse.Namespace) -> int:
             results = [
                 verify_provider(row["id"], summary, output_dir=out_dir,
                                 model=args.model if args.provider else row["default_model"],
-                                task=args.benchmark, dry_run=args.dry_run)
+                                task=args.benchmark, dry_run=args.dry_run,
+                                timeout_seconds=args.timeout)
                 for row in statuses
             ]
         if args.json:
@@ -592,6 +597,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_prov.add_argument("--provider", choices=sorted(PROVIDER_REGISTRY), help="仅检查指定厂商")
     p_prov.add_argument("--model", help="为指定厂商选择请求模型")
     p_prov.add_argument("--benchmark", choices=["555"], help="校验固定 555 摘要并对照预标注任务")
+    p_prov.add_argument("--timeout", type=int, default=60,
+                        help="单次模型请求读超时秒数（默认 60；思考型模型可设 180）")
     modes = p_prov.add_mutually_exclusive_group()
     modes.add_argument("--dry-run", action="store_true", help="仅预检输入与配置，不联网、不留实测记录")
     modes.add_argument("--replay", help="离线核对语义 JSON，不能计入厂商实测")
