@@ -30,6 +30,8 @@ Cases: 12 / TP 15 / FP 0 / FN 0 / Clean-board False Positives: 0 / Defect Recall
 
 ## 已完成
 
+**2026-12-24 17:40 公开修订版 `fa296a3` 新克隆复现（通过）**。从 GitHub 新克隆到临时目录，按 README 虚拟环境命令：`pip install -e .` 后 `run_tests.py` → Ran 169 tests / OK、Golden 12/15/0/0、exit 0（11.3 秒）；造板 → check 3 条 → 预览哈希不变（`ED865E7A…31E3`）→ `--apply --no-drc` 3 项 applied、`untouched_verified=true` → 复检 0 条，PCB 变为 `1DC35D06…93F4`，`fix_log.json`/`.zhuomo_backups` 生成。clone 30.45s、venv+pip 16.52s。仍缺官方厂商 Key、外部未参与开发试用者复验仍待。
+
 **2026-12-24 17:37 复核 Codex 模拟评委验收（通过）**。独立复现：合成板 check 3 条（MFG_SILKSCREEN_OVERLAP / MFG_VIA_TO_EDGE / ELEC_DANGLING_NET）→ 预览哈希不变 → `--apply` 后 3 项 applied、`untouched_verified=true`、复检 0 条；PCB SHA-256 `ed865e7ad4689535…`→`1dc35d06374ab73d…` 与 20 号记录一致；`blocked_by_track` 案例 skipped 且 PCB 不变；`run_tests.py` 169 OK；CI run 51543427572 `conclusion=success`、`head_sha=4d0fd8b7f5`。提醒：外部未参与开发试用者复验仍待；本会话仍无官方 `DASHSCOPE_API_KEY` 与各厂官方 Key；20 号列出的 3 个 P1 代码项等 Batch 2 收口后处理。已推送 `dffa09c`。
 
 **2026-12-24 16:13 采纳 Antigravity 对网关补充测试的方向审查**。认可纠偏：① 停止经百炼 Token Plan 网关继续向 `reports/provider_verification/` 刷模型（官方通过数仍 1/6，网关调用对通过数贡献为 0）；② 网关 JSON 含 `provider=zhipu/qwen/…, ok=true` 但无 `endpoint`/`timeout` 字段，已在学习仓 `docs/phase4_555.md` 该节加「证据隔离」说明，并从 README 删掉不可复现的网关说明段；③ Batch 2 官方实测收口前不改 `.py`（`--timeout`/`endpoint` 留待后补，避免改 `source_sha256` 开 Batch 3）；④ 本会话环境、用户/机器环境变量与 DSH 凭据里都没有官方 `DASHSCOPE_API_KEY`（只有 Token Plan 网关 key），官方通义新模型复测需用户注入官方 Key。
