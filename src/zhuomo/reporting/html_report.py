@@ -183,7 +183,16 @@ function select(r,scroll=false){
      const radius=v===r?selectedRadius:selectedRadius/2;
      for(const [key,value] of Object.entries({cx:x,cy:y,r:radius,stroke:v===r?'#ff7959':'#ffc581',
        fill:v===r?'#ff6549':'#faad52','fill-opacity':v===r ? 0.16:.35,'stroke-width':radius*.24,class:'pin'}))pin.setAttribute(key,value);
-     pin.onclick=()=>{if(v.button){v.button.click();v.button.scrollIntoView({block:'nearest'})}else select(v,true)};el('pins').append(pin);
+     pin.onclick=()=>{
+       if(!v.button){select(v,true);return}
+       v.button.click();
+       if(innerWidth>850){v.button.scrollIntoView({block:'nearest'});return}
+       // 只滚动走线列表，避免把窄屏上刚居中的板图滚出视口。
+       const list=v.button.parentElement, bounds=list.getBoundingClientRect(), row=v.button.getBoundingClientRect();
+       if(row.top<bounds.top)list.scrollTop+=row.top-bounds.top;
+       else if(row.bottom>bounds.bottom)list.scrollTop+=row.bottom-bounds.bottom;
+     };
+     el('pins').append(pin);
    }
  }
  put('rule',r?r.rule+(p?'　X '+p[0].toFixed(2)+'　Y '+(-p[1]).toFixed(2)+' mm':''):'');
