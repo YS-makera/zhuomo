@@ -8,6 +8,15 @@ from zhuomo.eda.eprj3_parser import format_log_line, load_project_snapshot
 
 
 class SupplyPins(unittest.TestCase):
+    def test_raw_input_voltage_rails_are_not_control_signals(self):
+        rails = {"VIN_RAW_5V", "VIN_RAW_12V", "vin_raw_3v3"}
+        other = {"VIN_RAW_5V_EN", "SENSOR_5V_OUT", "VIN_RAW_SENSE", "VIN_RAW_5V_PG", "GND"}
+        data = dict(critical_nets=["VIN_RAW_5V", "SENSOR_5V_OUT"], decoupling_pairs=[],
+                    power_rail_min_width_mm={net: .30 for net in rails | other | {"VIN_RAW_24V"}})
+        context = validate_semantic_payload(data, rails | other, set(), source="host-agent")
+        self.assertEqual(set(context.power_rail_min_width_mm), rails)
+        self.assertEqual(context.critical_nets, ["SENSOR_5V_OUT"])
+
     def test_aliases_and_numbered_pins_coexist(self):
         for name in ("VDD1", "VCC_1", "VDD_A", "VCC/VDD", "V33", "AVDD2", "VDDIO", "PVIN_1"):
             with self.subTest(name=name):

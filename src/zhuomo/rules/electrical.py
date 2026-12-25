@@ -154,7 +154,8 @@ class DanglingNetRule(BaseRule):
             corridor = LineString(track_points(trk)).buffer(tol)
             start_ok = end_ok = False
             named = has_net_name(trk.net_name)
-            isolated = not trk.points_mm and named and trk.layer_id in (1, 2)
+            isolated = (not trk.points_mm and named and trk.layer_id in (1, 2)
+                        and trk.net_name not in snapshot.unresolved_pad_nets)
             for i in index.query(corridor, predicate="intersects"):
                 layer, net, other_id, uncertain = objects[i]
                 if layer not in (trk.layer_id, 12) or other_id == trk.id:

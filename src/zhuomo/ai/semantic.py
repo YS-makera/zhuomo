@@ -31,12 +31,18 @@ _POWER_NET_RE = re.compile(
 )
 
 
+# A raw input can terminate at a connector and a MOSFET, with no IC supply pin.
+# Match only full voltage-qualified net names, never control suffixes or pin labels.
+_RAW_INPUT_RAIL_RE = re.compile(r"VIN_RAW_[0-9]+V[0-9]*", re.IGNORECASE)
+
+
 def _is_power_or_gnd_net(net: str) -> bool:
     """Return True if *net* is obviously a power rail or ground net (not a critical signal)."""
     cleaned = net.strip()
     if not cleaned:
         return False
-    return bool(_GND_NET_RE.match(cleaned) or _POWER_NET_RE.match(cleaned))
+    return bool(_GND_NET_RE.match(cleaned) or _POWER_NET_RE.match(cleaned)
+                or _RAW_INPUT_RAIL_RE.fullmatch(cleaned))
 
 
 def _is_gnd_net(net: str) -> bool:
@@ -83,6 +89,9 @@ def build_circuit_summary(snapshot: BoardSnapshot, max_components: int | None = 
             "footprint": c.footprint,
             "mfg_part": c.manufacturer_part,
             "lcsc": c.lcsc_part,
+            # Preserve the frozen provider input for ordinary confirmed assignments.
+            **({"lcsc_source": c.lcsc_source, "lcsc_candidates": c.lcsc_candidates}
+               if c.lcsc_candidates or c.lcsc_source == "cleared" else {}),
             "nets": sorted(nets_by_comp.get(c.designator, set())),
             "pins": pins[c.id],
         }
@@ -377,7 +386,7 @@ def validate_semantic_payload(
         # 且看起来像电源（已知芯片供电脚名 或 网名形如 VCC/V33/3V3/VM/VOUT）就采纳。
         looks_like_power = (
             canonical in pin_rails
-            or _POWER_NET_RE.match(canonical) is not None
+            or _RAW_INPUT_RAIL_RE.fullmatch(canonical) is not None
             or _looks_like_supply_token(canonical)
         )
         if _is_gnd_net(canonical) or not looks_like_power:

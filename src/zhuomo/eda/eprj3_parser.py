@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import math
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -417,6 +418,91 @@ def _device_pin_names(
     return result
 
 
+def _device_defaults(files: list[ParsedBoardFile]) -> dict[str, dict[str, set[str]]]:
+    """Collect distinct library defaults by exact UUID, including conflicting copies."""
+    defaults = defaultdict(lambda: defaultdict(set))
+    for parsed in files:
+        for doc in parsed.documents:
+            if doc.doc_type != "DEVICE" or not doc.uuid:
+                continue
+            for (kind, _), rec in doc.active_records().items():
+                if kind != "META" or not isinstance(rec.body, dict):
+                    continue
+                attrs = rec.body.get("attributes")
+                if not isinstance(attrs, dict):
+                    continue
+                for key in ("Footprint", "Supplier Part", "LCSC"):
+                    value = attrs.get(key)
+                    if isinstance(value, str) and value.strip():
+                        defaults[doc.uuid][key].add(value.strip())
+    return defaults
+
+
+def _resolve_part(
+    ref: str, attrs: dict[str, dict[str, Any]], schematic: dict[str, str],
+    defaults: dict[str, set[str]], notes: list[str],
+) -> tuple[str, str, list[str]]:
+    """Only explicit instance assignments may drive purchasing checks or write-back."""
+    library = sorted({s.upper() for key in ("Supplier Part", "LCSC")
+                      for s in defaults.get(key, ()) if re.fullmatch(r"C[0-9]+", s, re.I)})
+    assigned = []
+    for source, fields in (("pcb", attrs), ("schematic", schematic)):
+        for key in ("Supplier Part", "LCSC"):
+            value = fields.get(key)
+            if source == "pcb" and value is not None:
+                value = value.get("value")
+            # null is an unassigned attribute in EDA exports. An empty string is intentional.
+            if value is not None:
+                assigned.append((source, str(value).strip()))
+    if assigned:
+        source, value = assigned[0]
+        same_source = {v.upper() for origin, v in assigned if origin == source}
+        if len(same_source) > 1:
+            notes.append(f"{ref} {source} 同级料号冲突，请核对 Supplier Part 和 LCSC")
+            return "", "conflict", sorted(set(library) | (same_source - {""}))
+        if not value:
+            notes.append(f"{ref} 料号已显式清空，未继承或自动补填，请确认 BOM")
+            return "", "cleared", library
+        others = sorted({s for s in library + [v for _, v in assigned[1:]]
+                         if s and s.upper() != value.upper()})
+        if others:
+            notes.append(f"{ref} 料号冲突，保留 {source} 的 {value}，其他来源 {', '.join(others)}，请核对 BOM")
+            return value, source, others
+        return value, source, []
+    if len(library) > 1:
+        notes.append(f"{ref} 器件库料号冲突：{', '.join(library)}，请核对 BOM")
+        return "", "conflict", library
+    if library:
+        return "", "device_candidate", library
+    return "", "missing", []
+
+
+def _inherited_footprint(
+    ids: set[str], footprints: dict[str, dict[str, Any]], component: dict[str, Any],
+    mappings: list[tuple[str, str, str]],
+) -> str:
+    """Require an unambiguous library package and matching physical pad identities."""
+    if len(ids) != 1 or component.get("pinSwap") or component.get("layerId", 1) != 1:
+        return ""
+    fid = next(iter(ids))
+    pads = footprints.get(fid, {}).get("pads", [])
+    if not pads or not mappings:
+        return ""
+    local = {str(p["id"]): str(p.get("num") or p.get("number") or p.get("padNumber") or "")
+             for p in pads}
+    counts = Counter(local.values())
+    seen = {}
+    for number, pad_id, net in mappings:
+        if not number or (pad_id and local.get(pad_id) != number):
+            return ""
+        if counts[number] != 1:
+            return ""
+        if number in seen and seen[number] != net:
+            return ""
+        seen[number] = net
+    return fid
+
+
 def _outline_layer(active: dict[tuple[str, str], LogRecord]) -> tuple[set[int], str]:
     """Read LAYER metadata. Legacy files without a layer table use ELayerCode.Outline."""
     layers = [r.body for (kind, _), r in active.items() if kind == "LAYER" and isinstance(r.body, dict)]
@@ -450,6 +536,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
     parsed = parse_log_file(pcb_file)
 
     device_pins = _device_pin_names([parsed, *schematics], schematic_links)
+    device_defaults = _device_defaults([parsed, *schematics])
     component_pins = {}
     footprints: dict[str, dict[str, Any]] = {}
     for doc in parsed.documents:
@@ -532,6 +619,8 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
     copper_phys: list[tuple[float, int]] = []  # (zIndex, layerId)
     nets: set[str] = set()
     pad_nets: dict[tuple[str, str], str] = {}
+    pad_mappings = defaultdict(list)
+    direct_pads = set()
     pad_nets_by_local: dict[tuple[str, str], str] = {}
     comp_attrs: dict[str, dict[str, dict[str, Any]]] = {}
 
@@ -570,6 +659,8 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                     pass
             if net_name:
                 nets.add(net_name)
+        elif rtype == "PAD":
+            direct_pads.add(str(body.get("componentId") or ""))
         elif rtype == "PAD_NET":
             net_name = str(body.get("padNet") or "")
             if net_name:
@@ -581,6 +672,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                         cid = str(arr[1])
                         pad_num = str(arr[2])
                         pad_nets[(cid, pad_num)] = net_name
+                        pad_mappings[cid].append((pad_num, str(arr[3]) if len(arr) >= 4 else "", net_name))
                         if len(arr) >= 4:
                             pad_nets_by_local[(cid, str(arr[3]))] = net_name
                 except json.JSONDecodeError:
@@ -615,6 +707,17 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
         designator = str((attrs.get("Designator") or {}).get("value") or "")
         footprint_val = str((attrs.get("Footprint") or {}).get("value") or "")
         sch_map = sch_attrs.get(designator, {})
+        if device and sch_map.get("Device") and device != sch_map["Device"]:
+            snapshot.parse_notes.append(f"{designator} 的 PCB 与原理图 Device 不一致，未继承原理图字段")
+            sch_map = {}
+        defaults = device_defaults.get(device, {})
+        if rid not in direct_pads and pad_mappings.get(rid):
+            if (attrs.get("Footprint") or {}).get("value") is None:
+                footprint_val = _inherited_footprint(
+                    defaults.get("Footprint", set()), footprints, b, pad_mappings[rid])
+            if not footprints.get(footprint_val, {}).get("pads"):
+                snapshot.parse_notes.append(f"{designator or rid} 封装或引脚映射不明确，相关连通性待核")
+                snapshot.unresolved_pad_nets.update(net for _, _, net in pad_mappings[rid] if net)
 
         fp_name = sch_map.get("Footprint") or str((attrs.get("FootprintName") or {}).get("value") or "")
         if not fp_name and isinstance(b.get("attrs"), dict):
@@ -628,13 +731,8 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
         if not fp_name:
             fp_name = (footprints.get(footprint_val, {}).get("meta") or {}).get("title") or footprint_val
 
-        lcsc_part = str(
-            (attrs.get("Supplier Part") or {}).get("value")
-            or (attrs.get("LCSC") or {}).get("value")
-            or sch_map.get("Supplier Part")
-            or sch_map.get("LCSC")
-            or ""
-        ).strip()
+        lcsc_part, lcsc_source, lcsc_candidates = _resolve_part(
+            designator or rid, attrs, sch_map, defaults, snapshot.parse_notes)
         mfg_part = str(
             (attrs.get("Manufacturer Part") or {}).get("value")
             or sch_map.get("Manufacturer Part")
@@ -670,6 +768,8 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             layer_id=layer_id,
             value=val_str,
             lcsc_part=lcsc_part,
+            lcsc_source=lcsc_source,
+            lcsc_candidates=lcsc_candidates,
             manufacturer_part=mfg_part,
             expected_size_mm=expected_size,
             actual_size_mm=actual_size,
@@ -739,6 +839,11 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                         shape=str(fpad.get("shape") or dp.get("padType") or "RECT"),
                     )
                 )
+
+    candidates = [f"{c.designator}={c.lcsc_candidates[0]}" for c in snapshot.components
+                  if c.lcsc_source == "device_candidate"]
+    for i in range(0, len(candidates), 10):
+        snapshot.parse_notes.append("器件库候选料号（未确认 BOM、未查库存、未补填）：" + "、".join(candidates[i:i + 10]))
 
     for (rtype, rid), rec in active.items():
         b = rec.body

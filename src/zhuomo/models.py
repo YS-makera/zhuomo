@@ -103,6 +103,8 @@ class ComponentInfo:
     actual_size_mm: tuple[float, float] | None = None
     doc_path: str = ""
     attr_ids: dict[str, str] = field(default_factory=dict)
+    lcsc_source: str = "missing"
+    lcsc_candidates: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -233,6 +235,7 @@ class BoardSnapshot:
     outline_write_block: str = ""
     outline_incomplete: bool = False
     parse_notes: list[str] = field(default_factory=list)
+    unresolved_pad_nets: set[str] = field(default_factory=set)
 
     def to_dict(self) -> dict[str, Any]:
         return {

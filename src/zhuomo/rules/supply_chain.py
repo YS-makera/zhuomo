@@ -410,7 +410,7 @@ class MissingLcscRule(BaseRule):
         for comp in snapshot.components:
             if _is_mechanical_or_virtual(comp):
                 continue
-            if not comp.lcsc_part.strip():
+            if not comp.lcsc_part.strip() and comp.lcsc_source == "missing":
                 candidates = self.client.find_candidates(
                     comp.manufacturer_part or comp.value or comp.footprint,
                     footprint=comp.footprint,
