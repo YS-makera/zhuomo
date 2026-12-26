@@ -71,13 +71,18 @@ def _build_nets_by_comp(snapshot: BoardSnapshot) -> dict[str, set[str]]:
     return nets_by_comp
 
 
-def build_circuit_summary(snapshot: BoardSnapshot, max_components: int | None = None, offset: int = 0) -> dict[str, Any]:
+def build_circuit_summary(snapshot: BoardSnapshot, max_components: int | None = None,
+                          offset: int = 0, *, all_pins: bool = False) -> dict[str, Any]:
     """Build a compact circuit summary (prioritized components + net connections) for semantic inference."""
     nets_by_comp = _build_nets_by_comp(snapshot)
     pins = defaultdict(list)
     for pad in snapshot.pads:
-        if pad.net_name:
-            pins[pad.component_id].append(dict(number=pad.pad_number, name=pad.pin_name, net=pad.net_name))
+        if pad.net_name or all_pins:
+            pin = dict(number=pad.pad_number, name=pad.pin_name, net=pad.net_name)
+            if all_pins:
+                pin.update(pad_id=pad.id, no_connect=snapshot.no_connect.get(
+                    pad.component_id, {}).get(pad.pad_number))
+            pins[pad.component_id].append(pin)
     ordered_components = sorted(
         snapshot.components,
         key=lambda c: _component_priority(c.designator),
@@ -108,7 +113,42 @@ def build_circuit_summary(snapshot: BoardSnapshot, max_components: int | None = 
         "next_offset": stop if stop < len(comps) else None,
         "truncated": stop < len(comps),
         "components": comps[offset:stop],
+        **({"topology_review": _topology_review(comps)}
+           if all_pins and not offset and stop >= len(comps) else {}),
     }
+
+
+def _topology_review(components):
+    """List conditional review evidence, never promote a missing part to a defect."""
+    endpoints = defaultdict(list)
+    branches = defaultdict(list)
+    buses = set()
+    rows = []
+    for comp in components:
+        ref = comp["designator"]
+        pins = comp["pins"]
+        for pin in pins:
+            net = pin["net"]
+            name = pin["name"].strip().upper()
+            endpoint = f"{ref}.{pin['number']}"
+            if name in ("CC1", "CC2"):
+                rows.append(dict(kind="cc", endpoint=endpoint, pin=pin,
+                                 review="若为 Type-C 受电端，请核对 CC 终端和控制器配置"))
+            if not net.strip():
+                continue
+            endpoints[net].append(endpoint)
+            if name in ("SDA", "SCL") or re.search(r"(?:^|[_-])(?:SDA|SCL)\d*$", net, re.I):
+                buses.add(net)
+        if re.fullmatch(r"R[0-9]+", ref, re.I) and len(pins) == 2:
+            a, b = (p["net"] for p in pins)
+            if a.strip() and b.strip() and a != b:
+                for net, other in ((a, b), (b, a)):
+                    branches[net].append(dict(ref=ref, other_net=other))
+    for net in sorted(buses):
+        rows.append(dict(kind="i2c", net=net, endpoints=sorted(endpoints[net]),
+                         resistor_branches=branches[net],
+                         review="若为 I²C，请核对电阻另一端、电压域、内部配置和外部上拉"))
+    return rows
 
 
 def build_static_semantic_context(

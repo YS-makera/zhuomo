@@ -383,17 +383,57 @@ def _symbol_pins(doc: LogDocument):
         value = str(body.get("value") or "").strip()
         if value:
             labels[part, parent][body["key"]].add(value)
-    for pin in labels.values():
+    for (part, parent), pin in labels.items():
         if len(pin["Pin Number"]) == 1:
-            for name in pin["Pin Name"]:
-                yield next(iter(pin["Pin Number"])), name
+            yield part, parent, next(iter(pin["Pin Number"])), pin["Pin Name"]
+
+
+def _schematic_nc(schematics, pin_ids):
+    """Join explicit component-pin ATTRs only within their page and symbol part."""
+    rows = defaultdict(list)
+    for parsed in schematics:
+        for doc in parsed.documents:
+            if doc.doc_type != "SCH_PAGE":
+                continue
+            active = doc.active_records()
+            attrs = defaultdict(dict)
+            markers = defaultdict(list)
+            for (kind, rid), rec in active.items():
+                if kind != "ATTR" or not isinstance(rec.body, dict):
+                    continue
+                parent = str(rec.body.get("parentId", ""))
+                key = str(rec.body.get("key", ""))
+                value = str(rec.body.get("value") or "").strip()
+                if key == "NO_CONNECT":
+                    markers[parent].append((rid, value))
+                elif key in ("Designator", "Symbol", "Device"):
+                    # Conflicting links cannot be resolved by record order.
+                    previous = attrs[parent].get(key, value)
+                    attrs[parent][key] = value if previous == value else ""
+            for (kind, cid), rec in active.items():
+                if kind != "COMPONENT" or not isinstance(rec.body, dict):
+                    continue
+                attr = attrs[cid]
+                des = attr.get("Designator")
+                symbol = attr.get("Symbol")
+                part = rec.body.get("partId") or ""
+                evidence = {}
+                for pin_id, numbers in pin_ids.get((symbol, part), {}).items():
+                    matches = markers.get(f"{cid}-{pin_id}", [])
+                    if len(numbers) == len(matches) == 1 and matches[0][1].lower() == "yes":
+                        evidence[next(iter(numbers))] = dict(
+                            page_id=doc.uuid, component_id=cid, symbol_id=symbol,
+                            pin_id=pin_id, attr_id=matches[0][0])
+                rows[des].append((attr.get("Device"), {} if rec.body.get("pinSwap") else evidence))
+    return {des: items[0] for des, items in rows.items() if des and len(items) == 1}
 
 
 def _device_pin_names(
     files: list[ParsedBoardFile], schematic_links: dict[str, set[str]],
-) -> dict[str, dict[str, str]]:
+) -> tuple[dict[str, dict[str, str]], dict]:
     """Use only matching device/symbol UUIDs. Ambiguous physical pin labels remain unknown."""
     symbols = defaultdict(lambda: defaultdict(set))
+    pin_ids = defaultdict(lambda: defaultdict(set))
     devices = defaultdict(set)
     for parsed in files:
         for doc in parsed.documents:
@@ -406,8 +446,9 @@ def _device_pin_names(
                         if isinstance(attrs, dict) and isinstance(attrs.get("Symbol"), str):
                             devices[doc.uuid].add(attrs["Symbol"])
             elif doc.doc_type == "SYMBOL":
-                for number, name in _symbol_pins(doc):
-                    symbols[doc.uuid][number].add(name)
+                for part, pin_id, number, names in _symbol_pins(doc):
+                    symbols[doc.uuid][number].update(names)
+                    pin_ids[doc.uuid, part][pin_id].add(number)
     for device, ids in schematic_links.items():
         devices[device].update(ids)
     result = {}
@@ -415,7 +456,7 @@ def _device_pin_names(
         if len(ids) == 1:
             names = symbols[next(iter(ids))]
             result[device] = {num: next(iter(values)) for num, values in names.items() if len(values) == 1}
-    return result
+    return result, pin_ids
 
 
 def _device_defaults(files: list[ParsedBoardFile]) -> dict[str, dict[str, set[str]]]:
@@ -535,7 +576,8 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
 
     parsed = parse_log_file(pcb_file)
 
-    device_pins = _device_pin_names([parsed, *schematics], schematic_links)
+    device_pins, pin_ids = _device_pin_names([parsed, *schematics], schematic_links)
+    schematic_nc = _schematic_nc(schematics, pin_ids)
     device_defaults = _device_defaults([parsed, *schematics])
     component_pins = {}
     footprints: dict[str, dict[str, Any]] = {}
@@ -707,6 +749,9 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
         designator = str((attrs.get("Designator") or {}).get("value") or "")
         footprint_val = str((attrs.get("Footprint") or {}).get("value") or "")
         sch_map = sch_attrs.get(designator, {})
+        nc_device, markers = schematic_nc.get(designator, (None, {}))
+        if markers and device and device == nc_device and not b.get("pinSwap") and device in device_pins:
+            snapshot.no_connect[rid] = markers
         if device and sch_map.get("Device") and device != sch_map["Device"]:
             snapshot.parse_notes.append(f"{designator} 的 PCB 与原理图 Device 不一致，未继承原理图字段")
             sch_map = {}
@@ -823,9 +868,14 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                     or pad_nets_by_local.get((rid, plocal_id))
                     or ""
                 )
+                pad_id = f"{rid}:{plocal_id or pnum}"
+                if (not {"x", "y", "layerId"} <= b.keys()
+                        or not ("centerX" in fpad or "x" in fpad)
+                        or not ("centerY" in fpad or "y" in fpad)):
+                    snapshot.incomplete_path_ids.add(pad_id)
                 snapshot.pads.append(
                     PadInfo(
-                        id=f"{rid}:{plocal_id or pnum}",
+                        id=pad_id,
                         component_id=rid,
                         designator=comp_info.designator,
                         pad_number=pnum,
@@ -857,6 +907,9 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             net = str(b.get("netName") or pad_nets.get((cid, pnum), ""))
             if net:
                 nets.add(net)
+            if ("layerId" not in b or not ("centerX" in b or "x" in b)
+                    or not ("centerY" in b or "y" in b)):
+                snapshot.incomplete_path_ids.add(rid)
             snapshot.pads.append(
                 PadInfo(
                     id=rid,
@@ -892,6 +945,8 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
                 )
             )
         elif rtype == "LINE":
+            if not {"startX", "startY", "endX", "endY", "layerId", "width"} <= b.keys():
+                snapshot.incomplete_path_ids.add(rid)
             net = str(b.get("netName") or "")
             if net:
                 nets.add(net)

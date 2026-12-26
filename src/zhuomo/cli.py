@@ -259,9 +259,12 @@ def _load_snapshot_checked(project: str | Path) -> Any:
 
 
 def _cmd_summary(args: argparse.Namespace) -> int:
+    if args.all_pins and not args.json:
+        raise SystemExit("--all-pins 需要 --json")
     snapshot = _load_snapshot_checked(args.project)
     try:
-        summary = build_circuit_summary(snapshot, max_components=args.max_components, offset=args.offset)
+        summary = build_circuit_summary(snapshot, max_components=args.max_components,
+                                        offset=args.offset, all_pins=args.all_pins)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     if args.json:
@@ -279,6 +282,24 @@ def _cmd_summary(args: argparse.Namespace) -> int:
     ]
     print("\n".join(lines))
     return 0
+
+
+def _cmd_path(args: argparse.Namespace) -> int:
+    from zhuomo.eda.route import measure_path
+
+    result = measure_path(_load_snapshot_checked(args.project), args.start, args.end, args.layer)
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        print(result["scope"])
+        if result["ok"]:
+            print(f"{args.start} → {args.end} · {result['net']} · 层 {args.layer} · "
+                  f"直线 {result['direct_mm']} mm · 路径 {result['length_mm']} mm")
+            for seg in result["segments"]:
+                print(f"- {seg['id']} · 长 {seg['length_mm']} mm · 宽 {seg['width_mm']:g} mm")
+        else:
+            print(f"待核 · {result['reason']}")
+    return 0 if result["ok"] else 1
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
@@ -593,7 +614,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_sum.add_argument("--max-components", type=int, default=None, help="默认导出全部器件，指定上限仅供预览，优先保留 U*/C*")
     p_sum.add_argument("--json", action="store_true", help="输出 JSON")
     p_sum.add_argument("--offset", type=int, default=0, help="按器件偏移分页，从 0 开始")
+    p_sum.add_argument("--all-pins", action="store_true", help="JSON 包含空网焊盘、原理图 NC 证据与整板拓扑复核提示")
     p_sum.set_defaults(func=_cmd_summary)
+
+    p_path = sub.add_parser("path", help="只读测量两焊盘之间的同层直线段路径")
+    p_path.add_argument("project", help="工程目录或 .eprj3 文件路径")
+    p_path.add_argument("start", help="起点 位号.脚号，如 C3.1")
+    p_path.add_argument("end", help="终点 位号.脚号，如 U2.8")
+    p_path.add_argument("--layer", type=int, default=1, help="铜层 ID，默认 1 顶层")
+    p_path.add_argument("--json", action="store_true", help="输出 JSON")
+    p_path.set_defaults(func=_cmd_path)
 
     p_chk = sub.add_parser("check", help="只读运行 12 条投板前检查规则")
     p_chk.add_argument("project", help="工程目录或 .eprj3 文件路径")

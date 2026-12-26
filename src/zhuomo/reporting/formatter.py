@@ -15,9 +15,30 @@ _FIELD_TO_RULE = {
 _ALL_SEMANTIC_RULES = ("`ELEC_POWER_TRACE_WIDTH`", "`ELEC_CRITICAL_REF_GND`", "`ELEC_DECOUPLING_DISTANCE`")
 
 
+def _width_groups(report: CheckReport) -> list[dict]:
+    """Keep raw findings intact. Rank by relative width deficit, not segment count."""
+    groups = {}
+    for finding in report.findings:
+        if finding.rule_id != "ELEC_POWER_TRACE_WIDTH":
+            continue
+        m = finding.metadata
+        if not all(k in m for k in ("net", "required_mm", "width_mm", "eval_source")):
+            continue
+        key = (m["net"], m["required_mm"], m["eval_source"])
+        if key not in groups:
+            groups[key] = dict(net=m["net"], required_mm=m["required_mm"],
+                               eval_source=m["eval_source"], min_width_mm=m["width_mm"],
+                               element_ids=[])
+        group = groups[key]
+        group["min_width_mm"] = min(group["min_width_mm"], m["width_mm"])
+        group["element_ids"].extend(finding.element_ids)
+    return sorted(groups.values(), key=lambda g: (g["min_width_mm"] / g["required_mm"], g["net"]))
+
+
 def format_check_report(report: CheckReport, as_json: bool = False) -> str:
+    groups = _width_groups(report)
     if as_json:
-        return json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
+        return json.dumps({**report.to_dict(), "width_groups": groups}, indent=2, ensure_ascii=False)
 
     sem = report.semantic_context
     lines: list[str] = [
@@ -52,6 +73,12 @@ def format_check_report(report: CheckReport, as_json: bool = False) -> str:
         lines.append(summary_line)
     lines.append("")
 
+    if groups:
+        lines.append("## 电源线宽分组（按相对缺口排序，需结合负载和铜厚复核）")
+        for g in groups:
+            lines.append(f"- {g['net']} · {len(g['element_ids'])} 段 · 最窄 {g['min_width_mm']:g} mm"
+                         f" · 阈值 {g['required_mm']:g} mm · {g['eval_source']}")
+        lines.append("")
     if report.width_review and report.width_review["reviewed"]:
         from zhuomo.width_review import ACTIONS
 

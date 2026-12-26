@@ -236,6 +236,10 @@ class BoardSnapshot:
     outline_incomplete: bool = False
     parse_notes: list[str] = field(default_factory=list)
     unresolved_pad_nets: set[str] = field(default_factory=set)
+    # Geometry fallback values remain available to legacy checks, never to path measurement.
+    incomplete_path_ids: set[str] = field(default_factory=set)
+    # PCB component id -> physical pin number -> explicit schematic NC evidence.
+    no_connect: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {

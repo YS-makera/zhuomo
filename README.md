@@ -84,6 +84,21 @@
 
 当 PCB 实例和匹配的原理图都未指定料号时，`summary --json` 将内嵌器件库中的料号放入 `lcsc_candidates`，标注 `lcsc_source=device_candidate`。`lcsc` 保持为空，`check` 在待复核项中列出候选，不据此查询库存或自动补填。显式清空和冲突也需人工核对。没有可用候选且确实缺号时才报告 `SUP_MISSING_LCSC`。
 
+#### 从告警追到具体走线
+
+已有宿主 Agent 时，按 Skill 流程即可。以下命令用于复核同一块板的证据。示例位号取自第二块练习板，请按实际焊盘替换。
+
+```powershell
+zhuomo summary .\Board.eprj3 --all-pins --json
+zhuomo path .\Board.eprj3 C3.1 U2.8 --layer 1 --json
+zhuomo path .\Board.eprj3 C3.2 U2.4 --layer 1 --json
+zhuomo check .\Board.eprj3 --static-only --offline-supply --no-doctor --json
+```
+
+- `summary --all-pins --json` 在已解析的器件焊盘中保留空网。`no_connect` 给出原理图页、器件、符号、脚和属性 ID，null 表示未获得可靠证据。默认摘要仍只列有网脚。整板一次输出时另附 `topology_review`，列出 CC1/CC2、SDA/SCL 候选网络和双端 R 器件的另一端。需核实端口用途、内部配置、外部上拉和电压域。
+- `path` 只计算指定层上端点完全相连的 LINE 最短中心线路径，默认顶层。两个焊盘中心各自必须在 0.001 mm 内唯一匹配走线端点。缺证据返回退出码 1 和 `ok=false`。不处理跨层、底层器件镜像、圆弧、铜皮、段内相交或高频回流。
+- `check` 的 `width_groups` 在同网、同阈值、同来源内分组，最窄线宽与阈值之比小的排前。各组保留图元 ID，`findings` 仍逐段列出。最后一条命令仅用于离线静态对照。
+
 ### 2. 五道安全落盘保险
 
 1. **默认只读不改**：`zhuomo fix` 默认只生成修改预览（diff），显式传入 `--apply` 才写盘；

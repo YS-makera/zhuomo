@@ -22,7 +22,7 @@ description: "琢磨 Zhuomo：面向嘉立创 EDA 专业版（lceda-pro CLI + .e
 2. **如有自然语言工艺要求，先生成临时覆盖配置**：
    调用 `zhuomo nl-config "<用户工艺要求>" --output .tmp_override.yaml`（或在宿主 Agent 侧依据 `config/rules.default.yaml` 白名单字段生成临时 YAML），后续命令均附加 `--config .tmp_override.yaml`。
 3. **只读检查（绝不先写盘；零配置宿主 Agent 语义模式优先）**：
-   以 Skill 形态运行时，**禁止向用户索要外部 API Key**：请直接按下一节「语义标注接口」先调用 `zhuomo summary <工程路径> --json`，用宿主 Agent 自身推理生成语义 JSON 并通过 `--semantic` 传给 `zhuomo check`。
+   以 Skill 形态运行时，**禁止向用户索要外部 API Key**：请直接按下一节「语义标注接口」先调用 `zhuomo summary <工程路径> --all-pins --json`，用宿主 Agent 自身推理生成语义 JSON 并通过 `--semantic` 传给 `zhuomo check`。
    - 检查返回 JSON 中的 `semantic_source` 与 `semantic_degraded`；若发生 `semantic_degraded: true`，须向用户说明原因。
    - 需要板图时加 `--html check.html`。先看「差异」中的仅静态记录，逐项解释被省略的风险，不把告警减少等同误报减少。三个语义字段均应给出，未知时标注局限，不编造结论。
    - 按 `ERROR -> WARNING -> INFO` 分组向用户解读问题与坐标。
@@ -44,7 +44,8 @@ description: "琢磨 Zhuomo：面向嘉立创 EDA 专业版（lceda-pro CLI + .e
 
 宿主 Agent 可直接推理，无需额外 API Key。下列流程适用阶段 2.5。先检查 `doctor --json` 的 `skills` 字段，若本机副本为 `outdated`，提示用户同步并在新会话加载。
 
-1. 执行 `zhuomo summary <工程路径> --json`。默认包含全部器件，`pins` 给出编号、名称与网络。大板可从 `--max-components 100 --offset 0` 开始，按 `next_offset` 续读至 null。合并后核对 `total_components`，跨页查找供电器件与电容。未读完不可断言没有风险。
+1. 执行 `zhuomo summary <工程路径> --all-pins --json`。`pins` 给出所有已解析焊盘、脚号、名称和网络，`no_connect` 为原理图明确的 NC 记录，null 代表未取得可靠标记。空网不能单独证明缺陷。大板可从 `--max-components 100 --offset 0` 开始，按 `next_offset` 续读至 null。合并后核对 `total_components`，跨页查找供电器件与电容。未读完不可断言没有风险。
+   - 单次整板输出含 `topology_review`。结合器件用途核对 CC 终端和 I²C 上拉。电阻支路仅为候选，确认另一端网络和电压域。未知的外部上拉、控制器配置和 NC 意图列为待核。分页时跨页合并后再分析。
 2. 根据实际网络、功能与引脚生成严格 JSON，三个业务字段都要给出。下例仅演示 555 板的一个配对，不可照搬。
 
    ```json
@@ -60,7 +61,9 @@ description: "琢磨 Zhuomo：面向嘉立创 EDA 专业版（lceda-pro CLI + .e
 
    兼容旧映射 `{"C5":"U1"}`。优先给出脚号与理由，排除定时、耦合、使能、复位和晶振负载。C 编号电容与 U/IC 编号芯片须有共用非地供电网。电池端滤波、缺脚名、用途不明要列出不确定性。关键网络排除电源与地。只有核实没有候选时才明确给空数组或空映射。无法完成判断时说明局限并保留静态对照。
 3. 用 `--semantic -` 从标准输入传 UTF-8 JSON，或用系统临时目录新建唯一名称的 UTF-8 文件。不要覆盖现有文件。
-4. 执行 `zhuomo check <工程路径> --semantic <文件路径或-> --json`。可加 `--html check.html`，离线查板用 `--offline-supply` 并说明未核库存。核对 `semantic_source`、`semantic_degraded`、`semantic_context.pair_evidence` 和顶层 `review_items`。解释未采纳的输入、估算和仅静态或仅语义的差异。距离是焊盘中心直线距离，不能代替走线分析。即使 `findings` 为空，也须转述待复核项。
+4. 执行 `zhuomo check <工程路径> --semantic <文件路径或-> --json`。可加 `--html check.html`，离线查板用 `--offline-supply` 并说明未核库存。核对 `semantic_source`、`semantic_degraded`、`semantic_context.pair_evidence` 和顶层 `review_items`。解释未采纳的输入、估算和仅静态或仅语义的差异。即使 `findings` 为空，也须转述待复核项。
+   - 按 `width_groups` 逐网陈述线宽问题，保留 `element_ids` 和阈值来源，按需展开 `findings`。相对缺口排序只供复核，不能直接推断载流失效。
+   - 需要核实绕线时，用真实端点运行 `zhuomo path <工程路径> <起点位号.脚号> <终点位号.脚号> --layer 1 --json`。供电与地线分别测量，报告直线距离、指定层路径长度和线段 ID。`ok=false` 时保留原因，不得用整网总长替代，不凭此判断路。地线路径不能代表高频回流。
 5. 若用户要复核电源线宽，初检使用 `--offline-supply --html report.html`，将宿主语义作为可复用的 `labels.json` 交付。用户从“线宽复核”导出决定后，执行 `zhuomo check <工程路径> --semantic labels.json --review review.json --html reviewed.html --json`，保持原配置和规则范围，使用新的输出文件名。根据 `width_review.networks` 对照原建议、人工决定与复检值，待复核保留原阈值。不得将预览或告警减少描述为 PCB 修复。
 6. 完成后仅清理本次创建的临时语义文件，保留用户提供的输入、复检需要的语义文件和要求生成的报告。
 
