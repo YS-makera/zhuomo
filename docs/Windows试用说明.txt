@@ -1,0 +1,11 @@
+琢磨 Zhuomo · Windows x64 试用版
+
+1. 解压到本地目录，双击 Zhuomo.exe。无需单独安装 Python 或配置模型 API Key。
+2. 选择「打开样板报告」，在浏览器点选 C1 → U1.1。直线距离 10 mm，供电走线 18 mm。切换地线路径可见 10 mm。
+3. 选择工程文件（.eprj3 或 .epcb2）或目录，生成本机静态报告。选多板工程时建议明确选中目标 .epcb2。不会修改 PCB、联网查料或运行原生 DRC。
+4. 如需 AI 语义分析，选择「安装到 Codex」或「安装到 Claude Code」。新开宿主会话，带上工程路径，输入「用琢磨检查这块板，只读并生成报告」。宿主模型与账号由你现有的 AI 助手提供，使用其自身额度。使用前请确认项目资料允许交给该宿主。
+5. 程序保存在 %LOCALAPPDATA%\Zhuomo\bin\zhuomo.exe。Skill 分别位于 %USERPROFILE%\.agents\skills\zhuomo 或 %USERPROFILE%\.claude\skills\zhuomo。不同版本会被保留。使用已有安装时可直接打开样板，无需覆盖。
+6. 报告在 %LOCALAPPDATA%\Zhuomo\reports，每次检查新建子目录。报告含布局，分享前请核对内容。报告不构成投产许可。
+7. 如需移除，关闭程序，仅移除本次新安装的 SKILL.md 和不再使用的 bin\zhuomo.exe。两个宿主共用同一份程序。保留自定义文件，报告可单独归档。
+
+此试用版未做代码签名。SHA256SUMS.txt 供核对文件完整性。许可见 NOTICE.txt。

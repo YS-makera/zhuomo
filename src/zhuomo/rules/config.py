@@ -40,6 +40,10 @@ rules:
 
 def find_default_config_path() -> Path | None:
     """Locate `config/rules.default.yaml` from repo root, cwd, or sys.prefix."""
+    from zhuomo.first_run import packaged_resource
+    bundled = packaged_resource("config/rules.default.yaml")
+    if bundled:
+        return bundled
     candidates = [
         Path(__file__).resolve().parents[3] / "config" / "rules.default.yaml",
         Path.cwd() / "config" / "rules.default.yaml",

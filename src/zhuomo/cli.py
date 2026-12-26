@@ -12,6 +12,7 @@ from typing import Any
 import yaml
 
 from zhuomo import __version__
+from zhuomo.first_run import packaged_resource, start
 from zhuomo.ai.nl_config import generate_nl_override
 from zhuomo.ai.providers import PROVIDER_REGISTRY, OpenAICompatClient, ProviderError, list_providers_status, verify_provider
 from zhuomo.ai.semantic import (
@@ -573,6 +574,9 @@ SKILL_DIR_NAME = "zhuomo"
 
 def _locate_skill_file() -> Path | None:
     """定位打包好的 SKILL.md：先找仓库内，再找 pip data-files。"""
+    bundled = packaged_resource("skill/SKILL.md")
+    if bundled:
+        return bundled
     candidates = [
         Path(__file__).resolve().parents[2] / "skill" / "SKILL.md",
         Path(sys.prefix) / "share" / "zhuomo" / "skill" / "SKILL.md",
@@ -621,6 +625,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    first = sub.add_parser("start", help="首次体验，离线检查样板或本地工程")
+    actions = first.add_mutually_exclusive_group(required=True)
+    actions.add_argument("--demo", action="store_true", help="生成合成示例并运行静态检查")
+    actions.add_argument("--project", type=Path, help="只读检查实际工程")
+    actions.add_argument("--install", choices=["codex", "claude"], help="Windows 单文件版安装到当前用户")
+    first.add_argument("--output-dir", type=Path, help="报告存放目录，每次新建子目录")
+    first.set_defaults(func=start)
 
     p_doc = sub.add_parser("doctor", help="检查 lceda-pro CLI 端点、Python 依赖及模型密钥")
     p_doc.add_argument("--lceda-path", default=None, help="显式指定 lceda-pro.exe 路径")

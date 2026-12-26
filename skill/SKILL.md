@@ -7,6 +7,8 @@ description: "琢磨 Zhuomo：面向嘉立创 EDA 专业版（lceda-pro CLI + .e
 
 本 Skill 规定宿主 Agent 调用 `zhuomo` CLI 完成 EasyEDA Pro（`.eprj3`）投板前检查与局部自动修复的标准工作流。
 
+Windows 单文件版安装后，优先检查 `$env:LOCALAPPDATA\Zhuomo\bin\zhuomo.exe`。文件存在时，在 PowerShell 将下文命令开头的 `zhuomo` 换成 `& "$env:LOCALAPPDATA\Zhuomo\bin\zhuomo.exe"`。其他安装方式仍按原命令调用。只读离线检查无需连接 EDA 或另外申请模型 Key。
+
 ## 1. 何时调用
 
 当用户提出以下请求时激活本 Skill：

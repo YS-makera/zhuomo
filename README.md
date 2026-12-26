@@ -1,7 +1,7 @@
 # 琢磨 Zhuomo
 
 [![CI](https://github.com/YS-makera/zhuomo/actions/workflows/ci.yml/badge.svg)](https://github.com/YS-makera/zhuomo/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-209%20passed%20%7C%2012%20Golden%20100%25-brightgreen)
+![Tests](https://img.shields.io/badge/tests-236%20passed%20%7C%2012%20Golden%20100%25-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -11,11 +11,13 @@
 
 **核心分工**：AI 负责电路语义与决策输入（关键网络、去耦配对、电源轨线宽、替代料排序、自然语言工艺配置），纯 Python 负责毫米级几何计算、修改预览、写后重读与原生明细级 DRC 恶化逐字节回滚。模型判断仍需工程师复核。
 
+**Windows 首次试用**　已有试用包时，解压后双击 `Zhuomo.exe`，选「打开样板报告」，在浏览器点选 C1 → U1.1 对比 10 mm 直线与 18 mm 走线。也可选择自己的工程进行离线静态检查。使用已有 AI 助手时再选择安装宿主 Skill，新开会话并提供工程位置。无需另外申请模型 Key。详见 [Windows 试用说明](docs/Windows试用说明.txt)。
+
 **快速入口**：[评审核验入口](docs/评审快速核验入口.md) · [安装后 3 分钟离线演示](#3-分钟验证它能跑不装-eda不配-key) · [三块开源真板对照](#开源广场真实工程实测对照) · [多模型实测记录](#多模型厂商实测记录) · [目标验收表](#目标验收表)
 
 > **当前版本状态（Public Beta · 公开测试中）**
 > - **已验证可用**：12 条投板前只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告（`check --html`）、零配置宿主 Agent Skill（`summary` + `--semantic`）、免 Key 嘉立创 SMT / LCSC 实时查料（含并发预取与熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
-> - **实测证据**：自动化 `209 tests OK` + Golden `12/15/0/0`；[三块开源广场真板对照](#开源广场真实工程实测对照)已完成三轮几何修复复测与人工工程复核（687 段供电线宽召回 **`37.7% → 96.2%`**，内电层面积与 EDA 导出 Gerber 交叉校验 `871.3 vs 867.7 mm²`）；555 临时副本已用 EDA `4.1.128` 原生 `pcb_Drc.checkDetailed` 实测覆盖全部 5 类自动修复与回滚。
+> - **实测证据**：自动化 `236 tests OK` + Golden `12/15/0/0`；[三块开源广场真板对照](#开源广场真实工程实测对照)已完成三轮几何修复复测与人工工程复核（687 段供电线宽召回 **`37.7% → 96.2%`**，内电层面积与 EDA 导出 Gerber 交叉校验 `871.3 vs 867.7 mm²`）；555 临时副本已用 EDA `4.1.128` 原生 `pcb_Drc.checkDetailed` 实测覆盖全部 5 类自动修复与回滚。
 > - **进行中与使用边界**：[阶段四多模型实测](#多模型厂商实测记录)已锁定 `555-v1` 固定任务；**官方已测 6/6 家、通过 6/6 家**（Batch 3：DeepSeek `deepseek-flash`、月之暗面 `kimi-k3.1-pro`、通义千问 `qwen3.8-max`、智谱 `glm-5.4`、MiniMax `MiniMax-M4`、Google `gemini-3.5-flash` 均 5/5；通义千问另有 `qwen4-max` 4/5 与 Batch 2 `qwen-plus` 4/5、`qwen-max` 1/5 未通过；Google `gemini-pro-latest` 429；Batch 1 4/5 留档），同厂商只计一次。自动写盘建议先在工程副本验证，完整边界见 [当前状态与边界](#当前状态与边界)。
 
 ## 先看一块板
@@ -130,7 +132,19 @@ zhuomo fix .\Board.eprj3 --offline-supply --html preview.html
 
 ## 环境要求与安装（Windows）
 
-- Windows 10 / 11。下方合成板演示需要 Git 和 Python，首次安装需下载依赖。
+**单文件版**内置 Python、依赖和检查规则，供 Windows x64 试用。不写系统 PATH。两个安装按钮均只写当前用户目录，遇到不同版本的程序或 Skill 会停下并保留原件。CLI 可用 `.\Zhuomo.exe start --demo` 或 `.\Zhuomo.exe start --project "工程路径"`，输出 JSON 报告路径。双击启动时自动打开浏览器。仅宿主模式使用 AI 语义，工程修复仍须独立预览与确认。
+
+**从源码构建试用包**　在安装项目依赖的 Windows x64 Python 3.12 环境中执行以下命令。输出位于 `dist/windows/`，试用包名为 `Zhuomo-Windows-x64.zip`。构建产物不随 Git 分发。
+
+```powershell
+py -3.12 -m pip install -e . "pyinstaller==6.22.3"
+py -3.12 tools/build_windows.py
+py -3.12 tools/smoke_windows.py
+```
+
+**源码或 pip 安装**
+
+- Windows 10 / 11。以下开发安装方式需要 Git 和 Python，首次安装需下载依赖。
 - 如需联动 EDA，请安装嘉立创 EDA 专业版客户端（CLI 要求 `lceda-pro.exe` V4.1.60+，原生 `checkDetailed` DRC 复检要求 **4.1.93+**；我们已在 **4.1.78 / 4.1.128** 真机实测）
 - Python 3.10+（推荐 Python 3.12）
 
@@ -316,7 +330,7 @@ py -3.12 run_tests.py
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 555-v1 电路语义标注已通过 6/6 家官方实测。替代料推荐和自然语言转 YAML 已实现，待补独立演示证据 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板与 555 临时副本（EDA 4.1.128 原生 DRC）均已覆盖全部 5 类：丝印（1→0，DRC 0→0）、板框（0.508 mm POLY 补齐，DRC 0→0）、过孔（S2 同网过孔/焊盘断连拦截 + 安全对照 1→0，DRC 0→0）、孤立走线（1→0，DRC 0→0 + 异常回滚）、料号补填（未确认退让 + `R1=C23186` 1→0，无新增 DRC） | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（209 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（236 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 已完成首轮、三轮几何复测及遗留项人工工程复核；误报仅按指定网络线宽基准统计 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 已完成：官方已测 6/6 家、通过 6/6 家（DeepSeek、月之暗面、通义千问 `qwen3.8-max`、智谱 `glm-5.4`、MiniMax `MiniMax-M4`、Google `gemini-3.5-flash` Batch 3 5/5 通过；`qwen4-max` 4/5、`qwen-plus` 4/5 未通过） | `zhuomo providers --verify <proj> --benchmark 555` |
 

@@ -16,6 +16,10 @@ def summary_digest(summary: dict[str, Any]) -> str:
 
 def source_digest() -> str:
     """Identify the tested Python sources even when running outside a git checkout."""
+    from zhuomo.first_run import packaged_resource
+    bundled = packaged_resource("source.sha256")
+    if bundled:
+        return bundled.read_text(encoding="ascii").strip()
     root = Path(__file__).resolve().parents[1]
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*.py"), key=lambda p: p.relative_to(root).as_posix()):
