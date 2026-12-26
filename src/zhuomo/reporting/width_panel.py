@@ -96,7 +96,7 @@ function initWidths(w){
    el('showRecords').setAttribute('aria-pressed',String(!widths));
    el('showWidths').setAttribute('aria-pressed',String(widths));
    zoom=false;
-   if(widths)loadNet();else refresh();
+   if(widths)loadNet();else if(data.priority.length)showTop();else refresh();
  }
  el('showWidths').onclick=()=>switchView(true);
  el('showRecords').onclick=()=>switchView(false);
@@ -147,7 +147,7 @@ function initWidths(w){
      const score=document.createElement('b');
      score.textContent=fmt(width)+' mm'+(warn?' · 偏窄':'');
      b.classList.toggle('warn',warn);b.append(label,score);holder.append(b);
-     const row={rule:n.net,points:[[x,-y]],message:'走线 '+id+' · 实际 '+fmt(width)+' mm',
+     const row={rule:n.net,ids:[id],points:[[x,-y]],message:'走线 '+id+' · 实际 '+fmt(width)+' mm',
        suggestion:invalid?'请填写有效阈值':('预览阈值 '+fmt(limit)+' mm · '+(warn?'低于阈值':'未低于阈值')),button:b};
      b.onclick=()=>{segment=i;zoom=true;select(row);if(innerWidth<=850)el('pcb').scrollIntoView({block:'center'})};
      return row;

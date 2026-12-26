@@ -29,11 +29,11 @@ description: "琢磨 Zhuomo：面向嘉立创 EDA 专业版（lceda-pro CLI + .e
    - 对缺货/停产/缺编号器件，结合返回 `metadata.candidates` 与电路上下文给出替代料建议与取舍说明（如耐压、精度、基础库优先）。
 4. **修复预览（Dry-run diff）**：
    只有当存在 `fixable: true` 的问题且用户希望修复时，先执行不带 `--apply` 的：
-   `zhuomo fix <工程路径> --json [--config ...]`
+   `zhuomo fix <工程路径> --json --html preview.html [--config ...]`。使用独立、未占用的新报告路径。
    向用户清晰展示每条拟执行的修改（改前/改后坐标或数值）以及被自动跳过的项（例如因涉及重布线而退让的过孔）。
 5. **等待用户明确确认后才落盘**：
    确认 EDA 4.1.93+ 客户端已连接，目标工程已保存并关闭。获得用户明确确认后执行下列命令。未获单独同意不得改用 `--no-drc`。
-   `zhuomo fix <工程路径> --apply --json [--config ...]`
+   `zhuomo fix <工程路径> --apply --json --html applied.html [--config ...]`。另选新文件名，保留预览。
 6. **核验结果与 `fix_log.json`**：
    - 遇到 `conflict` 时停止操作，告知用户核对备份与并发编辑，不要自动覆盖。
    - 确认 `applied: true`，并检查返回 JSON 中的 `untouched_verified` 是否为 `true`，`rolled_back` 是否为 `false`。
@@ -61,7 +61,8 @@ description: "琢磨 Zhuomo：面向嘉立创 EDA 专业版（lceda-pro CLI + .e
 
    兼容旧映射 `{"C5":"U1"}`。优先给出脚号与理由，排除定时、耦合、使能、复位和晶振负载。C 编号电容与 U/IC 编号芯片须有共用非地供电网。电池端滤波、缺脚名、用途不明要列出不确定性。关键网络排除电源与地。只有核实没有候选时才明确给空数组或空映射。无法完成判断时说明局限并保留静态对照。
 3. 用 `--semantic -` 从标准输入传 UTF-8 JSON，或用系统临时目录新建唯一名称的 UTF-8 文件。不要覆盖现有文件。
-4. 执行 `zhuomo check <工程路径> --semantic <文件路径或-> --json`。可加 `--html check.html`，离线查板用 `--offline-supply` 并说明未核库存。核对 `semantic_source`、`semantic_degraded`、`semantic_context.pair_evidence` 和顶层 `review_items`。解释未采纳的输入、估算和仅静态或仅语义的差异。即使 `findings` 为空，也须转述待复核项。
+4. 执行 `zhuomo check <工程路径> --semantic <文件路径或-> --json`。默认同时用 `--html check.html` 生成可点击的离线报告，选择未占用的报告路径并给用户本地链接。若用户只要终端结果则省略。离线查板用 `--offline-supply` 并说明未核库存。核对 `semantic_source`、`semantic_degraded`、`semantic_context.pair_evidence` 和顶层 `review_items`。解释未采纳的输入、估算和仅静态或仅语义的差异。即使 `findings` 为空，也须转述待复核项。
+   - 引导用户从「优先复核」点选告警，在去耦候选中切换供电和地线路径，或在线宽组中查看全部告警线段与端点示例。前三项只用于导航，仍要核对全部记录和待复核项。地线路径不代表高频回流，端点示例不代表电流方向。
    - 按 `width_groups` 逐网陈述线宽问题，保留 `element_ids` 和阈值来源，按需展开 `findings`。相对缺口排序只供复核，不能直接推断载流失效。
    - 需要核实绕线时，用真实端点运行 `zhuomo path <工程路径> <起点位号.脚号> <终点位号.脚号> --layer 1 --json`。供电与地线分别测量，报告直线距离、指定层路径长度和线段 ID。`ok=false` 时保留原因，不得用整网总长替代，不凭此判断路。地线路径不能代表高频回流。
 5. 若用户要复核电源线宽，初检使用 `--offline-supply --html report.html`，将宿主语义作为可复用的 `labels.json` 交付。用户从“线宽复核”导出决定后，执行 `zhuomo check <工程路径> --semantic labels.json --review review.json --html reviewed.html --json`，保持原配置和规则范围，使用新的输出文件名。根据 `width_review.networks` 对照原建议、人工决定与复检值，待复核保留原阈值。不得将预览或告警减少描述为 PCB 修复。

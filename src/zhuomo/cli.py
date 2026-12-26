@@ -434,7 +434,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 def _cmd_fix(args: argparse.Namespace) -> int:
     cfg = load_rules_config(override_path=args.config)
-    _load_snapshot_checked(args.project)
+    original = _load_snapshot_checked(args.project)
     supply_client = LcscLookupClient(enable_network=not args.offline_supply)
     drc_runner = None if (args.no_drc or not args.apply) else _make_drc_runner(args.lceda_path)
 
@@ -443,13 +443,31 @@ def _cmd_fix(args: argparse.Namespace) -> int:
     only_rules = set(args.rules) if args.rules else None
     confirmed_lcsc = _parse_lcsc_pairs(getattr(args, "confirm_lcsc", None))
     fixer = FixEngine(cfg, supply_client=supply_client, drc_runner=drc_runner)
-    report = fixer.run(
-        args.project,
-        apply=args.apply,
-        only_rules=only_rules,
-        confirmed_lcsc=confirmed_lcsc or None,
-        fix_log_path=args.fix_log,
-    )
+
+    def execute():
+        return fixer.run(args.project, apply=args.apply, only_rules=only_rules,
+                         confirmed_lcsc=confirmed_lcsc or None, fix_log_path=args.fix_log)
+
+    if args.html:
+        from zhuomo.reporting.fix_view import render_fix
+
+        target = Path(args.html)
+        if target.suffix.lower() != ".html" or (args.fix_log and Path(args.fix_log).resolve() == target.resolve()):
+            raise SystemExit("--html 需要独立的新 .html 文件")
+        try:
+            stream = target.open("x", encoding="utf-8")
+        except OSError as exc:
+            raise SystemExit(f"无法新建修复报告，尚未执行修复 {exc}") from exc
+        with stream:
+            report = execute()
+            try:
+                stream.write(render_fix(original, report))
+                stream.flush()
+            except (OSError, ValueError) as exc:
+                print(format_fix_report(report, as_json=args.json))
+                raise SystemExit(f"修复流程已结束，HTML 输出失败，请核对修复结果 {exc}") from exc
+    else:
+        report = execute()
     rendered = format_fix_report(report, as_json=args.json)
     print(rendered)
     return 1 if report.rollback_reason else 0
@@ -661,6 +679,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="人工确认的立创编号补填，可重复传入，如 --confirm-lcsc R5=C25744",
     )
     p_fix.add_argument("--json", action="store_true", help="输出 JSON")
+    p_fix.add_argument("--html", help="新建独立的修复前后对比 .html，默认仅预览")
     p_fix.set_defaults(func=_cmd_fix)
 
     p_nl = sub.add_parser("nl-config", help="将自然语言工艺要求转为 YAML 规则覆盖配置")
