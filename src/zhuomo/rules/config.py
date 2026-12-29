@@ -31,6 +31,8 @@ rules:
   SUP_OUT_OF_STOCK: { enabled: true, category: "supply_chain", severity: "error", auto_fixable: false, min_stock: 1 }
   SUP_EOL_PART: { enabled: true, category: "supply_chain", severity: "error", auto_fixable: false }
   SUP_FOOTPRINT_MISMATCH: { enabled: true, category: "supply_chain", severity: "error", auto_fixable: false, size_tolerance_mm: 0.25 }
+  ELEC_PASSIVE_SAME_NET: { enabled: true, category: "electrical", severity: "warning", auto_fixable: false }
+  ELEC_CAP_POLARITY: { enabled: true, category: "electrical", severity: "warning", auto_fixable: false }
   ELEC_POWER_TRACE_WIDTH: { enabled: true, category: "electrical", severity: "warning", auto_fixable: false, default_min_width_mm: 0.50, power_net_patterns: ["^VCC", "^VDD", "^3V3", "^5V", "^12V", "^VBUS", "^VBAT", "^VIN"] }
   ELEC_DANGLING_NET: { enabled: true, category: "electrical", severity: "warning", auto_fixable: true }
   ELEC_CRITICAL_REF_GND: { enabled: true, category: "electrical", severity: "warning", auto_fixable: false, critical_net_patterns: ["CLK", "USB", "D\\\\+", "D-", "DP", "DM", "ETH", "RF", "HDMI", "MIPI", "CAN", "SPI_CLK"], min_ref_coverage: 0.95 }

@@ -15,6 +15,33 @@ _FIELD_TO_RULE = {
 _ALL_SEMANTIC_RULES = ("`ELEC_POWER_TRACE_WIDTH`", "`ELEC_CRITICAL_REF_GND`", "`ELEC_DECOUPLING_DISTANCE`")
 
 
+_LABELS = {
+    "ELEC_PASSIVE_SAME_NET": "阻容两端同网",
+    "ELEC_CAP_POLARITY": "电容极性待核",
+    "MFG_SILKSCREEN_OVERLAP": "丝印间距与遮挡", "MFG_VIA_TO_EDGE": "过孔距板边",
+    "MFG_PAD_SPACING": "焊盘间距", "MFG_BOARD_OUTLINE_OPEN": "板框未闭合",
+    "ELEC_POWER_TRACE_WIDTH": "电源线宽", "ELEC_DANGLING_NET": "悬空走线",
+    "ELEC_CRITICAL_REF_GND": "参考地覆盖", "ELEC_DECOUPLING_DISTANCE": "去耦距离",
+    "SUP_MISSING_LCSC": "缺立创料号", "SUP_OUT_OF_STOCK": "库存不足",
+    "SUP_EOL_PART": "停产风险", "SUP_FOOTPRINT_MISMATCH": "封装待核",
+}
+
+
+def action_groups(report: CheckReport) -> list[dict]:
+    groups = {}
+    for f in report.findings:
+        net = f.metadata.get("net") if f.rule_id == "ELEC_POWER_TRACE_WIDTH" else None
+        key = f.rule_id, net
+        title = _LABELS.get(f.rule_id, f.rule_id)
+        group = groups.setdefault(key, dict(rule=f.rule_id, net=net, count=0, severity=f.severity,
+                                            title=f"{net} · {title}" if net else title))
+        group["count"] += 1
+        if _SEVERITY_ORDER[f.severity] < _SEVERITY_ORDER[group["severity"]]:
+            group["severity"] = f.severity
+    return sorted(groups.values(), key=lambda g: (_SEVERITY_ORDER[g["severity"]],
+                  g["rule"].startswith("SUP_"), g["rule"], str(g["net"])))
+
+
 def _width_groups(report: CheckReport) -> list[dict]:
     """Keep raw findings intact. Rank by relative width deficit, not segment count."""
     groups = {}
@@ -38,7 +65,7 @@ def _width_groups(report: CheckReport) -> list[dict]:
 def format_check_report(report: CheckReport, as_json: bool = False) -> str:
     groups = _width_groups(report)
     if as_json:
-        return json.dumps({**report.to_dict(), "width_groups": groups}, indent=2, ensure_ascii=False)
+        return json.dumps({**report.to_dict(), "width_groups": groups, "groups": action_groups(report)}, indent=2, ensure_ascii=False)
 
     sem = report.semantic_context
     lines: list[str] = [
@@ -46,7 +73,7 @@ def format_check_report(report: CheckReport, as_json: bool = False) -> str:
         f"- 工程: `{report.project_path}`",
         (
             f"- 模式: `{report.mode}` | 语义来源: `{sem.source}` | 规则数: {report.stats.get('rules_executed', 0)}"
-            f" | 命中: {report.stats.get('total_findings', 0)} (可自动修复: {report.stats.get('fixable_findings', 0)})"
+            f" | 命中: {report.stats.get('total_findings', 0)} (修复候选: {report.stats.get('fixable_findings', 0)})"
         ),
     ]
     if report.semantic_degraded:
@@ -100,7 +127,7 @@ def format_check_report(report: CheckReport, as_json: bool = False) -> str:
         lines.append("当前规则命中 0 条，仍有待复核项。" if report.review_items else "未发现问题（0 findings）。")
     else:
         ordered = sorted(report.findings, key=lambda f: _SEVERITY_ORDER.get(f.severity, 9))
-        lines.append("| 级别 | 规则 ID | 可修 | 坐标 (mm) | 说明 |")
+        lines.append("| 级别 | 规则 ID | 可预览 | 坐标 (mm) | 说明 |")
         lines.append("| --- | --- | --- | --- | --- |")
         for f in ordered:
             coords = ", ".join(f"({p.x_mm:.2f}, {p.y_mm:.2f})" for p in f.coordinates_mm[:2]) or "-"

@@ -56,7 +56,9 @@ def smoke(exe, home):
     report = Path(run("start", "--project", pcb, binary=target)["report"])
     assert report != demo and report.exists() and pcb.read_bytes() == old
     summary = run("summary", pcb, "--all-pins", "--json", binary=target)
-    assert len(summary["components"]) == 4
+    assert len(summary["components"]) == 5
+    assert any(c["designator"] == "R1" and c["value"] == "10K" for c in summary["components"])
+    assert any(row["rule"] == "ELEC_PASSIVE_SAME_NET" for row in data["priority"])
     labels = home / "手工输入.json"
     labels.write_text(json.dumps(dict(critical_nets=[], power_rail_min_width_mm={"VCC": .5},
         decoupling_pairs=[dict(capacitor="C1", target="U1", target_pin="1", power_net="VCC")])), encoding="utf8")

@@ -73,6 +73,10 @@ def navigation(board, report):
             rank = (2, -m.get("distance_mm", 0))
         elif f.rule_id.startswith("ELEC_") and f.severity == "warning":
             rank = (1, 0)
+        if f.rule_id == "ELEC_PASSIVE_SAME_NET":
+            rank = (0, 2)
+        if f.rule_id == "ELEC_CAP_POLARITY":
+            rank = (0, 1)
         if f.severity == "error":
             rank = (0, 0)
         candidates.append((rank, data))

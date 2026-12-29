@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
-import uuid
+import hashlib
 from collections import Counter, defaultdict
 from dataclasses import replace
 from tempfile import NamedTemporaryFile
@@ -23,7 +23,10 @@ from zhuomo.eda.eprj3_parser import (
     parse_log_file,
     resolve_project_files,
 )
+from zhuomo.eda.source import fingerprint
+from zhuomo.fixer import guided, silk_search
 from zhuomo.fixer.backup import (
+    BACKUP_DIR_NAME,
     create_timestamped_backup,
     verify_untouched_records,
 )
@@ -34,7 +37,6 @@ from zhuomo.models import (
     FixReport,
     LogRecord,
     SemanticContext,
-    SilkscreenInfo,
     has_net_name,
     mil_to_mm,
     mm_to_mil,
@@ -46,7 +48,6 @@ from zhuomo.rules.electrical import fill_geometry
 from zhuomo.rules.manufacturing import (
     build_outline_geometry,
     pad_to_geometry,
-    silkscreen_to_geometry,
     via_edge_clearance_mm,
 )
 from zhuomo.rules.supply_chain import LcscLookupClient
@@ -228,10 +229,6 @@ def _move_contact_risk(
     return _pour_contact_risk(before, after, moved, followed, regions)
 
 
-def _new_hex16() -> str:
-    return uuid.uuid4().hex[:16]
-
-
 def _outline_polygon(snapshot: BoardSnapshot) -> Polygon | None:
     for seg in snapshot.outlines:
         if len(seg.points_mm) >= 3:
@@ -243,6 +240,31 @@ def _outline_polygon(snapshot: BoardSnapshot) -> Polygon | None:
                 if not poly.is_empty:
                     return poly
     return None
+
+
+def _with_silk(board, silk, pos):
+    moved = replace(silk, x_mm=pos[0], y_mm=pos[1])
+    return replace(board, silkscreens=[moved if s.id == silk.id else s for s in board.silkscreens])
+
+
+def illustrate_silk(board, findings, cfg):
+    """Read-only visual aid. Never build write operations from incomplete projects."""
+    outline = guided.closed_outline(board)
+    if outline is None:
+        return {}
+    rule = cfg.get("rules", {}).get("MFG_SILKSCREEN_OVERLAP", {})
+    by_id = {s.id: s for s in board.silkscreens}
+    moves = {}
+    for f in findings:
+        if f.rule_id != "MFG_SILKSCREEN_OVERLAP" or not f.fixable:
+            continue
+        silk = by_id[f.metadata["silkscreen_id"]]
+        move = silk_search.search(silk, board, rule, outline, allow_grid=True)
+        if move:
+            pos = move.pos
+            moves[silk.id] = pos
+            board = _with_silk(board, silk, pos)
+    return moves
 
 
 def _replace_bytes(target: Path, data: bytes) -> None:
@@ -373,12 +395,35 @@ class FixEngine:
         semantic: SemanticContext | None = None,
         confirmed_lcsc: dict[str, str] | None = None,
         fix_log_path: str | Path | None = None,
+        expected_source: str | None = None,
+        selection: dict | None = None,
+        progress: Callable[[str], None] | None = None,
     ) -> FixReport:
+        def notify(message):
+            if progress is not None:
+                try:
+                    progress(message)
+                except Exception:
+                    # A disconnected progress sink must not break an in-flight transaction.
+                    pass
+
         # 先取字节基线，再解析快照：整段检查（含联网查料）期间的任何外部改动都能被发现
         project_dir, pcb_path, _ = resolve_project_files(project_path)
         baseline_bytes = pcb_path.read_bytes() if pcb_path is not None else b""
 
         snapshot = load_project_snapshot(project_path)
+        if expected_source is not None and snapshot.source["sha256"] != expected_source:
+            return FixReport(project_path=str(snapshot.project_path), applied=False, apply_requested=apply,
+                             rollback_reason="工程已变化，请重新预览")
+        source = snapshot.source["sha256"]
+        selected = guided.selected_items(selection, source) if selection is not None else None
+        restricted = guided.isolated_outline(snapshot)
+        if snapshot.source.get("issues") and (
+            restricted is None or only_rules != {guided.SILK}
+            or (apply and (selected is None or self.drc_runner is None))
+        ):
+            return FixReport(project_path=str(snapshot.project_path), applied=False, apply_requested=apply,
+                             rollback_reason="工程完整性待核，已停止。" + "；".join(snapshot.source["issues"]))
         engine = RuleEngine(self.config, supply_client=self.supply_client)
         check_report = engine.run(snapshot, semantic=semantic, only_rules=only_rules)
 
@@ -432,8 +477,23 @@ class FixEngine:
         pour_regions = None
         planned_lines: set[str] = set()
 
+        silk_outline = restricted if restricted is not None else guided.closed_outline(snapshot)
+        items = []
+        config_hash = guided.digest(self.config)
+
+        def _add_op(op):
+            operations.append(op)
+            if op.status == "planned":
+                items.append(guided.planned_item(plan_key, source, config_hash, op, new_records[record_start:]))
+
         for finding in check_report.findings:
             if not finding.fixable:
+                continue
+            plan_key = guided.finding_key(finding)
+            record_start = len(new_records)
+            if selected is not None and plan_key not in selected:
+                continue
+            if restricted is not None and finding.rule_id != guided.SILK:
                 continue
 
             if finding.rule_id == "MFG_SILKSCREEN_OVERLAP":
@@ -442,9 +502,11 @@ class FixEngine:
                 if silk is None:
                     continue
                 rcfg = rules_cfg.get("MFG_SILKSCREEN_OVERLAP", {})
-                pos = self._find_safe_silkscreen_pos(silk, snapshot, rcfg, outline_poly)
-                if pos is None:
-                    operations.append(
+                move = silk_search.search(silk, planned_board, rcfg,
+                                          silk_outline if silk_outline is not None else outline_poly,
+                                          allow_grid=silk_outline is not None)
+                if move is None:
+                    _add_op(
                         FixOperation(
                             rule_id=finding.rule_id,
                             element_id=sid,
@@ -456,23 +518,30 @@ class FixEngine:
                         )
                     )
                     continue
+                pos = move.pos
                 nx_mm, ny_mm = pos
                 rec_key = next(((t, sid) for t in ("ATTR", "STRING", "TEXT") if (t, sid) in active), None)
                 orig_rec = active.get(rec_key)
-                if orig_rec is None or not isinstance(orig_rec.body, dict) or orig_rec.body.get("locked"):
+                if (orig_rec is None or not isinstance(orig_rec.body, dict) or orig_rec.body.get("locked")
+                        or (restricted is not None and not guided.movable_text(active, silk))):
+                    _add_op(FixOperation(finding.rule_id, sid, "move_silkscreen",
+                        {"x_mm": silk.x_mm, "y_mm": silk.y_mm}, {}, "丝印记录缺失或锁定，请在编辑器核对", "skipped"))
                     continue
+                planned_board = _with_silk(planned_board, silk, pos)
                 updated_body = dict(orig_rec.body)
                 updated_body["x"] = round(mm_to_mil(nx_mm), 4)
                 updated_body["y"] = round(mm_to_mil(ny_mm), 4)
                 _append_record(rec_key[0], sid, updated_body)
-                operations.append(
+                _add_op(
                     FixOperation(
                         rule_id=finding.rule_id,
                         element_id=sid,
                         action="move_silkscreen",
-                        before={"x_mm": round(silk.x_mm, 3), "y_mm": round(silk.y_mm, 3)},
-                        after={"x_mm": round(nx_mm, 4), "y_mm": round(ny_mm, 4)},
-                        reason="丝印与焊盘/过孔冲突，已平移至附近安全空位",
+                        before={"x_mm": round(silk.x_mm, 3), "y_mm": round(silk.y_mm, 3),
+                                "clearance_mm": finding.metadata["clearance_mm"]},
+                        after={"x_mm": round(nx_mm, 4), "y_mm": round(ny_mm, 4),
+                               "clearance_mm": round(move.clearance_mm, 6)},
+                        reason=f"{move.method}，保留丝印朝向，要求净距 ≥ {finding.metadata['required_mm']:g} mm",
                         status="planned",
                     )
                 )
@@ -491,7 +560,7 @@ class FixEngine:
                 plan = self._plan_via_inward_move(via, planned_board, outline_geom, outline_poly,
                                                   min_dist, margin, pour_regions)
                 if plan["skipped"]:
-                    operations.append(
+                    _add_op(
                         FixOperation(
                             rule_id=finding.rule_id,
                             element_id=vid,
@@ -506,12 +575,12 @@ class FixEngine:
 
                 refs = [("VIA", vid)] + [("LINE", tid) for tid, _ in plan["attached_tracks"]]
                 if any(key not in active or active[key].body.get("locked") for key in refs):
-                    operations.append(FixOperation(finding.rule_id, vid, "move_via_inward", {}, {},
+                    _add_op(FixOperation(finding.rule_id, vid, "move_via_inward", {}, {},
                                                    "过孔或关联走线已锁定或不存在", "skipped"))
                     continue
                 followed = {tid for tid, _ in plan["attached_tracks"]}
                 if planned_lines & followed:
-                    operations.append(FixOperation(finding.rule_id, vid, "move_via_inward", {}, {},
+                    _add_op(FixOperation(finding.rule_id, vid, "move_via_inward", {}, {},
                                                    "同一走线已随另一过孔移动，请复检后重试", "skipped"))
                     continue
                 planned_lines.update(followed)
@@ -538,7 +607,7 @@ class FixEngine:
                             tb["endY"] = ny_mil
                         _append_record("LINE", trk_id, tb)
 
-                operations.append(
+                _add_op(
                     FixOperation(
                         rule_id=finding.rule_id,
                         element_id=vid,
@@ -560,7 +629,7 @@ class FixEngine:
                 max_gap = float(rules_cfg.get("MFG_BOARD_OUTLINE_OPEN", {}).get("max_gap_mm", 1.0))
                 layer = snapshot.outline_layer_id
                 if snapshot.outline_write_block or layer is None or len(open_pts) != 2 or gap_mm > max_gap:
-                    operations.append(
+                    _add_op(
                         FixOperation(
                             rule_id=finding.rule_id,
                             element_id="outline",
@@ -573,7 +642,10 @@ class FixEngine:
                     )
                     continue
                 p1, p2 = open_pts[0], open_pts[1]
-                new_poly_id = _new_hex16()
+                # Reproduce the same proposed record on a second, selected preview.
+                new_poly_id = guided.digest([source, plan_key])[:16]
+                if any(rid == new_poly_id for _, rid in active):
+                    continue
                 _append_record(
                     "POLY",
                     new_poly_id,
@@ -592,7 +664,7 @@ class FixEngine:
                         "zIndex": -1,
                     },
                 )
-                operations.append(
+                _add_op(
                     FixOperation(
                         rule_id=finding.rule_id,
                         element_id=new_poly_id,
@@ -610,7 +682,7 @@ class FixEngine:
                 cands = list(finding.metadata.get("candidates") or [])
                 chosen = (confirmed_lcsc or {}).get(des) or (cands[0] if cands else "")
                 if not chosen:
-                    operations.append(
+                    _add_op(
                         FixOperation(
                             rule_id=finding.rule_id,
                             element_id=cid,
@@ -638,7 +710,7 @@ class FixEngine:
                         "valueVisible": False,
                     }
                 _append_record("ATTR", attr_id, ab)
-                operations.append(
+                _add_op(
                     FixOperation(
                         rule_id=finding.rule_id,
                         element_id=attr_id,
@@ -656,11 +728,11 @@ class FixEngine:
                 if trk is None or not has_net_name(trk.net_name) or ("LINE", tid) not in active:
                     continue
                 if active["LINE", tid].body.get("locked"):
-                    operations.append(FixOperation(finding.rule_id, tid, "delete_dangling_track", {}, {},
+                    _add_op(FixOperation(finding.rule_id, tid, "delete_dangling_track", {}, {},
                                                    "走线已锁定", "skipped"))
                     continue
                 _append_record("LINE", tid, "")
-                operations.append(
+                _add_op(
                     FixOperation(
                         rule_id=finding.rule_id,
                         element_id=tid,
@@ -676,15 +748,30 @@ class FixEngine:
                     )
                 )
 
+        if selected is not None and (
+            len(items) != len(selected) or {i["key"]: i for i in items} != selected
+        ):
+            return FixReport(project_path=str(snapshot.project_path), applied=False, apply_requested=apply,
+                             rollback_reason="所选操作与重新计算的计划不符，请重新预览")
         if not apply or not new_records:
             return FixReport(
                 project_path=str(snapshot.project_path),
                 applied=False, apply_requested=apply,
                 operations=operations,
+                selection=dict(schema=guided.SCHEMA, source_sha256=source, items=items),
             )
 
         pcb = snapshot.pcb_file
         project = snapshot.project_path
+        log_target = Path(fix_log_path).absolute() if fix_log_path else project / "fix_log.json"
+        backups = project / BACKUP_DIR_NAME
+        if (log_target.suffix.lower() != ".json" or not log_target.parent.is_dir()
+                or log_target.is_symlink() or (log_target.exists() and not log_target.is_file())
+                or log_target.resolve().is_relative_to(backups)
+                or backups.resolve() != backups or pcb.resolve() != pcb):
+            return FixReport(project_path=str(project), applied=False, apply_requested=True,
+                             rollback_reason="PCB、备份目录或修复日志位置异常，请使用独立的 JSON 日志")
+        notify("备份工程")
         backup_dir = create_timestamped_backup(project)
         backup_pcb = backup_dir / pcb.relative_to(project)
         drc_before = {}
@@ -694,6 +781,7 @@ class FixEngine:
         rolled_back = written = False
         try:
             if self.drc_runner:
+                notify("写入前原生 DRC · 准备画布并检查原板")
                 drc_before = _checked_drc(self.drc_runner, project)
             else:
                 count = sum(f.severity == "error" for f in check_report.findings)
@@ -713,13 +801,22 @@ class FixEngine:
             candidate = original + appendix
             if backup_pcb.read_bytes() != original or pcb.read_bytes() != original:
                 raise ValueError("工程已被其他程序修改，请重新预览")
+            if (resolve_project_files(project_path) != (project, pcb, snapshot.sch_files)
+                    or fingerprint(project, pcb, snapshot.sch_files) != snapshot.source["sha256"]):
+                raise ValueError("工程已变化，请重新预览")
             _replace_bytes(pcb, candidate)
             written = True
+            notify("已写入，正在重读并核对非目标记录")
             untouched_ok, diffs = verify_untouched_records(backup_pcb, pcb, allowed_records)
             if not untouched_ok:
                 raise ValueError(f"未涉及区域一致性校验失败: {'; '.join(diffs[:5])}")
 
-            after_snap = load_project_snapshot(project)
+            after_snap = load_project_snapshot(project_path)
+            if (after_snap.sch_files != snapshot.sch_files
+                    or fingerprint(backup_dir, backup_pcb,
+                                   [backup_dir / p.relative_to(project) for p in snapshot.sch_files]) != source
+                    or fingerprint(project, pcb, snapshot.sch_files, original_pcb=original) != source):
+                raise ValueError("备份、原理图或工程清单在写入期间发生变化")
             if after_snap.pcb_file != pcb:
                 raise ValueError("复检所选 PCB 已变化")
             # Native DRC may omit nets. A move must preserve both the via and its tracks.
@@ -762,16 +859,21 @@ class FixEngine:
                        or op.action == "close_board_outline") for f in after.findings):
                     raise ValueError(f"{op.element_id} 目标告警仍存在")
             if self.drc_runner:
+                notify("写入后原生 DRC · 独立重新打开并复检")
                 drc_after = _checked_drc(self.drc_runner, project)
             else:
                 count = sum(f.severity == "error" for f in after.findings)
                 drc_after = dict(passed=count == 0, violationCount=count, source="internal_recheck")
             _check_drc_change(drc_before, drc_after)
+            if (resolve_project_files(project_path) != (project, pcb, snapshot.sch_files)
+                    or fingerprint(project, pcb, snapshot.sch_files) != after_snap.source["sha256"]):
+                raise ValueError("复检期间工程被其他程序修改")
             if pcb.read_bytes() != candidate:
                 raise ValueError("复检期间 PCB 被其他程序修改")
         except Exception as exc:
             state = "写入前中止"
             if written:
+                notify("复检异常，正在核对回滚条件")
                 if pcb.is_file() and pcb.read_bytes() == candidate:
                     try:
                         _replace_bytes(pcb, original)
@@ -802,55 +904,25 @@ class FixEngine:
             rollback_reason=rollback_reason,
         )
 
-        log_target = Path(fix_log_path) if fix_log_path else (snapshot.project_path / "fix_log.json")
+        if report.applied:
+            report.undo = dict(before=source, after=after_snap.source["sha256"],
+                               pcb=pcb.relative_to(project).as_posix(),
+                               original=hashlib.sha256(original).hexdigest(),
+                               modified=hashlib.sha256(candidate).hexdigest())
+        # Keep a per-run receipt even when the next attempt replaces the default log.
+        receipt = backup_dir / "fix_log.json"
         report.fix_log_path = str(log_target)
-        log_target.write_text(json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+        payload = json.dumps(report.to_dict(), indent=2, ensure_ascii=False).encode("utf-8")
+        try:
+            _replace_bytes(receipt, payload)
+        except OSError:
+            _replace_bytes(log_target, payload)
+        else:
+            try:
+                _replace_bytes(log_target, payload)
+            except OSError:
+                report.fix_log_path = str(receipt)
         return report
-
-    @staticmethod
-    def _find_safe_silkscreen_pos(
-        silk: SilkscreenInfo,
-        snapshot: BoardSnapshot,
-        rcfg: dict[str, Any],
-        outline_poly: Polygon | None,
-    ) -> tuple[float, float] | None:
-        min_clr = float(rcfg.get("min_clearance_mm", 0.10))
-        step = float(rcfg.get("shift_step_mm", 0.25))
-        max_shift = float(rcfg.get("max_shift_mm", 2.0))
-        copper_target = 1 if silk.layer_id == 3 else 2
-        pads = [p for p in snapshot.pads if p.layer_id in (copper_target, 12)]
-        pad_geoms = [pad_to_geometry(p) for p in pads]
-
-        directions = [(0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (-1, 1), (1, -1), (-1, -1)]
-        radius = step
-        while radius <= max_shift + 1e-6:
-            for dx_u, dy_u in directions:
-                norm = math.hypot(dx_u, dy_u)
-                cx = silk.x_mm + (dx_u / norm) * radius
-                cy = silk.y_mm + (dy_u / norm) * radius
-                cand = SilkscreenInfo(
-                    id=silk.id,
-                    component_id=silk.component_id,
-                    designator=silk.designator,
-                    text=silk.text,
-                    x_mm=cx,
-                    y_mm=cy,
-                    width_mm=silk.width_mm,
-                    height_mm=silk.height_mm,
-                    layer_id=silk.layer_id,
-                    angle=silk.angle,
-                    origin=silk.origin,
-                )
-                sgeom = silkscreen_to_geometry(cand)
-                if outline_poly is not None and not outline_poly.contains(sgeom):
-                    continue
-                if any(sgeom.distance(pg) < min_clr for pg in pad_geoms):
-                    continue
-                if any(sgeom.distance(Point(v.x_mm, v.y_mm)) - v.diameter_mm / 2.0 < min_clr for v in snapshot.vias):
-                    continue
-                return (cx, cy)
-            radius += step
-        return None
 
     @staticmethod
     def _plan_via_inward_move(

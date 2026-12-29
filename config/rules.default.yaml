@@ -73,7 +73,19 @@ rules:
     auto_fixable: false
     size_tolerance_mm: 0.25
 
-  # --- Electrical (4 rules) ---
+  # --- Electrical (6 rules) ---
+  ELEC_PASSIVE_SAME_NET:
+    enabled: true
+    category: "electrical"
+    severity: "warning"
+    auto_fixable: false
+
+  ELEC_CAP_POLARITY:
+    enabled: true
+    category: "electrical"
+    severity: "warning"
+    auto_fixable: false
+
   ELEC_POWER_TRACE_WIDTH:
     enabled: true
     category: "electrical"

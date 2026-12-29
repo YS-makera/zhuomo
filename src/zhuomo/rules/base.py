@@ -10,7 +10,7 @@ from zhuomo.models import BoardSnapshot, CheckReport, Finding, SemanticContext
 
 
 class BaseRule(ABC):
-    """Abstract base class for all 12 pre-production check rules."""
+    """Abstract base class for all pre-production check rules."""
 
     rule_id: str = ""
     category: str = ""
@@ -27,8 +27,10 @@ class BaseRule(ABC):
 
 
 def build_default_rules(supply_client: Any = None) -> list[BaseRule]:
-    """Instantiate all 12 rules in deterministic execution order."""
+    """Instantiate all rules in deterministic execution order."""
     from zhuomo.rules.electrical import (
+        PassiveSameNetRule,
+        CapPolarityRule,
         CriticalRefGndRule,
         DanglingNetRule,
         DecouplingDistanceRule,
@@ -58,6 +60,8 @@ def build_default_rules(supply_client: Any = None) -> list[BaseRule]:
         OutOfStockRule(client),
         EolPartRule(client),
         FootprintMismatchRule(client),
+        PassiveSameNetRule(),
+        CapPolarityRule(),
         PowerTraceWidthRule(),
         DanglingNetRule(),
         CriticalRefGndRule(),
@@ -158,13 +162,17 @@ class RuleEngine:
             semantic_degraded = False
             semantic_degraded_reason = ""
 
+        from zhuomo.ai.semantic import case_reviews
+        reviews = [*list(getattr(snapshot, "parse_notes", None) or []), *sem.review_items]
+        reviews.extend(item for item in case_reviews(snapshot.nets) if item not in reviews)
         return CheckReport(
             project_path=str(snapshot.project_path),
+            source=snapshot.source,
             mode=sem.source,
             findings=all_findings,
             semantic_context=sem,
             stats=stats,
             semantic_degraded=semantic_degraded,
             semantic_degraded_reason=semantic_degraded_reason,
-            review_items=[*list(getattr(snapshot, "parse_notes", None) or []), *sem.review_items],
+            review_items=reviews,
         )

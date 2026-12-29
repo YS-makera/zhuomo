@@ -12,6 +12,7 @@ venv/
 .zhuomo_backups/
 fix_log.json
 reports/provider_verification/*.json
+reports/zhuomo/
 .pytest_cache/
 .tmp/
 .tmp_*

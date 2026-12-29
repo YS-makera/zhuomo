@@ -5,12 +5,12 @@ import io
 import json
 import os
 import sys
-import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
 
 from zhuomo.eda.eprj3_parser import format_log_line
 from zhuomo.models import mm_to_mil
+from zhuomo.report_output import fresh_folder, local_reports
 
 
 def packaged_resource(name: str) -> Path | None:
@@ -70,7 +70,11 @@ def sample(folder: Path) -> Path:
         add("PIN", f"p{i}", partId="A")
         add("ATTR", f"name{i}", parentId=f"p{i}", partId="A", key="Pin Name", value=name)
         add("ATTR", f"num{i}", parentId=f"p{i}", partId="A", key="Pin Number", value=str(i))
+    # Deliberate same-net resistor for the offline evidence walkthrough.
+    add("DOCHEAD", "res", docType="DEVICE", uuid="res")
+    add("META", "res-info", attributes={"Value": "10K"})
     add("DOCHEAD", "demo", docType="PCB", uuid="demo")
+    add("ATTR", "res-device", parentId="R1", key="Device", value="res")
     add("ATTR", "chip-ref", parentId="U1", key="Device", value="chip")
     add("META", "meta", title="Zhuomo demo")
     for layer in (1, 2):
@@ -88,17 +92,19 @@ def sample(folder: Path) -> Path:
         ("U1", 24, 10, "C12345", [(22, 12, "VCC"), (22, 8, "GND"), (26, 12, "OUT")]),
         ("C1", 12, 10, "C14663", [(12, 12, "VCC"), (12, 8, "GND")]),
         ("J1", 4, 10, "C23456", [(4, 12, "VCC"), (4, 8, "GND")]),
+        ("R1", 17, 4, "C45678", [(16, 4, "GND"), (18, 4, "GND")]),
         ("J2", 32, 10, "C34567", [(32, 12, "OUT"), (32, 8, "GND")]),
     ]:
         add("COMPONENT", ref, x=mm(x), y=mm(y), angle=0, layerId=1)
         add("ATTR", ref+"-name", parentId=ref, layerId=3, key="Designator",
-            value=ref, x=mm(x), y=mm(y))
+            value=ref, x=mm(x), y=mm(y + 1 if ref == "R1" else y))
         add("ATTR", ref+"-part", parentId=ref, key="Supplier Part", value=part)
         for i, (px, py, net) in enumerate(pads, 1):
             add("PAD", f"{ref}-{i}", componentId=ref, padNumber=str(i), x=mm(px), y=mm(py),
                 layerId=1, netName=net, width=mm(1.4), height=mm(1.4))
     route("power", "VCC", .2, [(4, 12), (12, 12), (12, 16), (22, 16), (22, 12)])
     route("ground", "GND", .6, [(4, 8), (12, 8), (22, 8), (32, 8)])
+    route("resistor", "GND", .6, [(12, 8), (12, 4), (16, 4), (18, 4)])
     route("signal", "OUT", .25, [(26, 12), (32, 12)])
     (project / "demo.epcb2").write_text("\n".join(rows)+"\n", encoding="utf8")
     return project
@@ -108,14 +114,13 @@ def quick_report(project: Path | None, output_dir: Path | None = None) -> Path:
     """Run the normal offline pipeline into a fresh directory on every invocation."""
     from zhuomo.cli import main
 
-    root = output_dir or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Zhuomo/reports"
-    root.mkdir(parents=True, exist_ok=True)
-    folder = Path(tempfile.mkdtemp(prefix="check-", dir=root))
-    source = project if project is not None else sample(folder)
-    report = folder / "report.html"
-    with redirect_stdout(io.StringIO()):
-        code = main(["check", str(source), "--static-only", "--offline-supply", "--no-doctor",
-                     "--html", str(report)])
+    root = output_dir or local_reports()
+    source = project if project is not None else sample(fresh_folder(root, "demo-"))
+    with redirect_stdout(io.StringIO()) as stream:
+        # Only the built-in sample requests a repair preview on startup.
+        flags = ["--preview"] if project is None else []
+        code = main(["check", str(source), "--quick", *flags, "--report-dir", str(root), "--json"])
+    report = Path(json.loads(stream.getvalue())["html"])
     if code or not report.is_file():
         raise ValueError("未能生成报告，请核对工程与 PCB 文件。")
     return report.resolve()

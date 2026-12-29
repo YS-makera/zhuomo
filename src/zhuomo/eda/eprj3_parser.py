@@ -9,6 +9,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from zhuomo.eda.source import EXPORT_HELP, fingerprint, inspect_pages, read_export
+from zhuomo.eda.polarity import positive_pad
 from zhuomo.models import (
     BoardSnapshot,
     ComponentInfo,
@@ -208,7 +210,10 @@ def _points_close(p1: tuple[float, float], p2: tuple[float, float], tol: float =
 
 def parse_log_file(path: Path) -> ParsedBoardFile:
     """Parse an `.epcb2` or `.esch2` line-delimited log file into documents & records."""
-    text = path.read_text(encoding="utf-8")
+    return _parse_log(path, path.read_text(encoding="utf-8-sig"))
+
+
+def _parse_log(path: Path, text: str) -> ParsedBoardFile:
     documents: list[LogDocument] = []
     current_doc: LogDocument | None = None
 
@@ -290,6 +295,12 @@ def write_log_file(parsed: ParsedBoardFile, target: Path | None = None) -> Path:
     return out_path
 
 
+def _project_pages(root: Path) -> list[Path]:
+    return sorted(f for f in root.rglob("*.esch2")
+                  if ".zhuomo_backups" not in f.parts and
+                  (f.parent == root or f.relative_to(root).parts[0].lower() == "sch"))
+
+
 def resolve_project_files(project_path: str | Path) -> tuple[Path, Path | None, list[Path]]:
     """Resolve `.eprj3` directory, primary `.epcb2`, and `.esch2` files."""
     p = Path(project_path).resolve()
@@ -297,7 +308,12 @@ def resolve_project_files(project_path: str | Path) -> tuple[Path, Path | None, 
         if p.suffix.lower() == ".eprj3":
             project_dir = p.parent
         elif p.suffix.lower() == ".epcb2":
-            return p.parent, p, sorted(p.parent.rglob("*.esch2"))
+            root = p.parent
+            if root.name.lower() == "pcb" and any(root.parent.glob("*.eprj3")):
+                root = root.parent
+            return root, p, _project_pages(root)
+        elif p.suffix.lower() == ".epro2":
+            raise ValueError("导出包只读，不能直接修复。" + EXPORT_HELP)
         else:
             raise FileNotFoundError(f"不支持的文件类型: {p}（需要 .eprj3 目录或文件）")
     elif p.is_dir():
@@ -305,32 +321,47 @@ def resolve_project_files(project_path: str | Path) -> tuple[Path, Path | None, 
     else:
         raise FileNotFoundError(f"工程路径不存在: {p}")
 
-    pcb_files = sorted(
-        f for f in project_dir.rglob("*.epcb2") if ".zhuomo_backups" not in f.parts
-    )
-    sch_files = sorted(
-        f for f in project_dir.rglob("*.esch2") if ".zhuomo_backups" not in f.parts
-    )
+    # Stay within the requested design, even when its folder contains old exports.
+    pcb_files = sorted(f for f in project_dir.glob("*.epcb2") if f.is_file())
+    for folder in project_dir.iterdir():
+        if folder.name.lower() == "pcb" and folder.is_dir():
+            pcb_files.extend(sorted(f for f in folder.glob("*.epcb2") if f.is_file()))
+    if not pcb_files and any(project_dir.rglob("*.epcb2")):
+        # A wrapper directory may contain a single project. Never redirect a named file.
+        if p.is_dir() and not any(p.glob("*.eprj3")) and not any(p.glob("*.epro2")):
+            children = [f for f in p.glob("*/*.eprj3") if ".zhuomo_backups" not in f.parts]
+            if len(children) == 1:
+                return resolve_project_files(children[0])
+        raise ValueError("未在工程根目录或 pcb 目录找到目标板。请明确指定子工程的 .epcb2 文件。")
+    sch_files = _project_pages(project_dir)
     pcb_file = pcb_files[0] if pcb_files else None
     if len(pcb_files) > 1:
-        # 真实工程常同时带默认模板 PCB 与实际画的板（如 PCB1 空 / PCB2 有内容）。
-        # 取记录最多（体积最大）的那块，避免默认选到空模板；要精确指定请把 .epcb2 路径直接传给 CLI。
-        pcb_file = max(pcb_files, key=lambda f: f.stat().st_size)
+        # A header-only template is not a second design. Never guess by file size.
+        candidates = []
+        for path in pcb_files:
+            docs = parse_log_file(path).documents
+            if len(docs) != 1 or docs[0].doc_type != "PCB" or len(docs[0].records) != 1:
+                candidates.append(path)
+        if len(candidates) != 1:
+            raise ValueError("发现多块 PCB，请明确指定要检查的 .epcb2 文件，未自动选择。")
+        pcb_file = candidates[0]
     return project_dir, pcb_file, sch_files
 
 
 def _parse_sch_attributes(
     schematics: list[ParsedBoardFile],
-) -> tuple[dict[str, dict[str, str]], dict[str, set[str]]]:
+) -> tuple[dict[str, dict[str, str]], dict[str, set[str]], dict[tuple[str, str], set[str]]]:
     """Collect schematic component attributes keyed by Designator."""
     by_designator: dict[str, dict[str, str]] = {}
     symbol_links = defaultdict(set)
+    sch_values = defaultdict(set)
     for parsed in schematics:
         for doc in parsed.documents:
             if doc.doc_type != "SCH_PAGE":
                 continue
             active = doc.active_records()
             attrs_by_parent: dict[str, dict[str, str]] = {}
+            values = defaultdict(set)
             for (rtype, _rid), rec in active.items():
                 if rtype == "ATTR" and isinstance(rec.body, dict):
                     pid = str(rec.body.get("parentId", ""))
@@ -338,13 +369,17 @@ def _parse_sch_attributes(
                     val = rec.body.get("value")
                     if pid and key and val is not None:
                         attrs_by_parent.setdefault(pid, {})[key] = str(val)
+                        if key == "Value":
+                            values[pid].add(str(val).strip())
             for _pid, attr_map in attrs_by_parent.items():
                 if ("COMPONENT", _pid) in active and attr_map.get("Device") and attr_map.get("Symbol"):
                     symbol_links[attr_map["Device"]].add(attr_map["Symbol"])
                 des = attr_map.get("Designator", "").strip()
                 if des:
                     by_designator[des] = attr_map
-    return by_designator, symbol_links
+                    if ("COMPONENT", _pid) in active:
+                        sch_values[des, attr_map.get("Device", "")].update(values[_pid])
+    return by_designator, symbol_links, sch_values
 
 
 def _symbol_pins(doc: LogDocument):
@@ -472,11 +507,32 @@ def _device_defaults(files: list[ParsedBoardFile]) -> dict[str, dict[str, set[st
                 attrs = rec.body.get("attributes")
                 if not isinstance(attrs, dict):
                     continue
-                for key in ("Footprint", "Supplier Part", "LCSC"):
+                for key in ("Footprint", "Supplier Part", "LCSC", "Value"):
                     value = attrs.get(key)
+                    if key == "Value" and type(value) in (int, float) and math.isfinite(value):
+                        value = str(value)
                     if isinstance(value, str) and value.strip():
                         defaults[doc.uuid][key].add(value.strip())
     return defaults
+
+
+def _resolve_value(ref, pcb_values, sch_values, defaults, notes):
+    """Resolve electrical values by tier. Never evaluate editor expressions."""
+    for source, values in (("pcb", pcb_values), ("schematic", sch_values),
+                           ("device", defaults.get("Value", ()))):
+        if not values:
+            continue
+        if len(values) != 1:
+            notes.append(f"{ref} 的 {source} Value 存在多个不同值，未采纳，请核对器件属性")
+            return "", "conflict"
+        value = next(iter(values))
+        if not value:
+            return "", "cleared"
+        if value.startswith("=") or "{" in value or "}" in value:
+            notes.append(f"{ref} 的 {source} Value 是未解析表达式，请核对器件属性")
+            return "", "expression"
+        return value, source
+    return "", ""
 
 
 def _resolve_part(
@@ -562,19 +618,41 @@ def _outline_layer(active: dict[tuple[str, str], LogRecord]) -> tuple[set[int], 
 
 def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
     """Load a full millimeter-normalized BoardSnapshot from an `.eprj3` project."""
-    project_dir, pcb_file, sch_files = resolve_project_files(project_path)
-    schematics = [parse_log_file(path) for path in sch_files]
-    sch_attrs, schematic_links = _parse_sch_attributes(schematics)
+    selected = Path(project_path).resolve()
+    archive = selected.is_file() and selected.suffix.lower() == ".epro2"
+    if archive:
+        project_dir = pcb_file = selected
+        sch_files = []
+    else:
+        project_dir, pcb_file, sch_files = resolve_project_files(selected)
+    if pcb_file is None:
+        return BoardSnapshot(project_path=project_dir, sch_files=sch_files)
+    digest = fingerprint(project_dir, pcb_file, sch_files)
+    if archive:
+        parsed = _parse_log(selected, read_export(selected))
+        pages = [d for d in parsed.documents if d.doc_type == "SCH_PAGE"]
+        schematics = [ParsedBoardFile(path=selected, documents=pages)] if pages else []
+    else:
+        parsed = parse_log_file(pcb_file)
+        schematics = [parse_log_file(path) for path in sch_files]
+    if sum(d.doc_type == "PCB" for d in parsed.documents) != 1:
+        raise ValueError("需要单块 PCB 文档。读不到任何图元或发现多块 PCB，请核对工程并单独导出目标板。")
+    if digest != fingerprint(project_dir, pcb_file, sch_files):
+        raise ValueError("读取期间工程已变化，请保存后重试。")
+    sch_attrs, schematic_links, sch_values = _parse_sch_attributes(schematics)
 
     snapshot = BoardSnapshot(
         project_path=project_dir,
         pcb_file=pcb_file,
         sch_files=sch_files,
     )
-    if pcb_file is None:
-        return snapshot
-
-    parsed = parse_log_file(pcb_file)
+    issues, group_refs_only = inspect_pages(schematics)
+    snapshot.source = dict(input=str(selected),
+                           format=selected.suffix.lower().lstrip(".") if selected.is_file() else "project",
+                           pcb=pcb_file.name, sha256=digest, issues=issues,
+                           pages=sum(d.doc_type == "SCH_PAGE" for f in schematics for d in f.documents),
+                           read_only=archive, group_refs_only=group_refs_only)
+    snapshot.parse_notes.extend(issues)
 
     device_pins, pin_ids = _device_pin_names([parsed, *schematics], schematic_links)
     schematic_nc = _schematic_nc(schematics, pin_ids)
@@ -584,14 +662,18 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
     for doc in parsed.documents:
         if doc.doc_type == "FOOTPRINT":
             active = doc.active_records()
+            fp_fills = []
             fp_pads: list[dict[str, Any]] = []
             fp_meta: dict[str, Any] = {}
             for (rtype, _rid), rec in active.items():
                 if rtype == "META" and isinstance(rec.body, dict):
                     fp_meta = rec.body
+                elif rtype == "FILL" and isinstance(rec.body, dict):
+                    fp_fills.append(rec.body)
                 elif rtype == "PAD" and isinstance(rec.body, dict):
                     fp_pads.append({"id": rec.id, **rec.body})
-            footprints[doc.uuid] = {"meta": fp_meta, "pads": fp_pads}
+            footprints[doc.uuid] = {"meta": fp_meta, "pads": fp_pads,
+                                     "positive_pad": positive_pad(fp_pads, fp_fills)}
 
     pcb_doc = parsed.get_primary_doc("PCB")
     if pcb_doc is None:
@@ -600,6 +682,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
     active = pcb_doc.active_records()
 
     outline_ids, snapshot.outline_write_block = _outline_layer(active)
+    reference_ok = not snapshot.outline_write_block
     if len(outline_ids) == 1:
         snapshot.outline_layer_id = next(iter(outline_ids))
     for (kind, _), rec in active.items():
@@ -608,14 +691,23 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             continue
         if body.get("layerId") not in outline_ids:
             if kind == "POLY" and body.get("polyType") == "BOARD_OUTLINE":
+                reference_ok = False
                 snapshot.outline_write_block = "板框图元与图层声明不一致"
             continue
+        if kind == "LINE" and not all(type(body.get(k)) in (int, float) for k in ("startX", "startY", "endX", "endY")):
+            reference_ok = False
         if body.get("locked"):
+            reference_ok = False
             snapshot.outline_write_block = "板框图元已锁定"
         if kind in ("ARC", "POUR") or (kind == "POLY" and any(
             not isinstance(v, (int, float)) and v != "L" for v in (body.get("path") or [])
         )):
+            # A parsed rounded rectangle can constrain text without modifying the outline.
+            path = body.get("path")
+            if kind != "POLY" or not isinstance(path, list) or path[:1] != ["R"]:
+                reference_ok = False
             snapshot.outline_write_block = "复杂板框路径需要编辑器复核"
+    snapshot.source["outline_reference_ok"] = reference_ok
 
     def read_paths(path, label, *, min_points=2, unit_mm=0.0254, arc_scale=1.0):
         try:
@@ -665,6 +757,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
     direct_pads = set()
     pad_nets_by_local: dict[tuple[str, str], str] = {}
     comp_attrs: dict[str, dict[str, dict[str, Any]]] = {}
+    pcb_values = defaultdict(set)
 
     for (rtype, rid), rec in active.items():
         body = rec.body
@@ -724,6 +817,8 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             key = str(body.get("key", ""))
             if pid and key:
                 comp_attrs.setdefault(pid, {})[key] = {"id": rec.id, **body}
+                if key == "Value" and body.get("value") is not None:
+                    pcb_values[pid].add(str(body["value"]).strip())
 
     if copper_layers:
         snapshot.layer_count = len(copper_layers)
@@ -783,11 +878,14 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             or sch_map.get("Manufacturer Part")
             or ""
         ).strip()
-        val_str = str(
-            (attrs.get("Value") or {}).get("value")
-            or sch_map.get("Value")
-            or ""
-        ).strip()
+        # Do not mix values from unrelated parts with a repeated reference.
+        value_device = device or sch_map.get("Device", "")
+        candidates = sch_values.get((designator, value_device), set())
+        if sch_map and not sch_map.get("Device"):
+            candidates = candidates | sch_values.get((designator, ""), set())
+        val_str, val_source = _resolve_value(
+            designator or rid, pcb_values[rid], candidates,
+            device_defaults.get(value_device, {}), snapshot.parse_notes)
 
         cx_mil = float(b.get("x", 0.0))
         cy_mil = float(b.get("y", 0.0))
@@ -812,6 +910,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             angle=angle,
             layer_id=layer_id,
             value=val_str,
+            value_source=val_source,
             lcsc_part=lcsc_part,
             lcsc_source=lcsc_source,
             lcsc_candidates=lcsc_candidates,
@@ -820,6 +919,7 @@ def load_project_snapshot(project_path: str | Path) -> BoardSnapshot:
             actual_size_mm=actual_size,
             doc_path=str(pcb_file),
             attr_ids=attr_ids,
+            positive_pad=footprints.get(footprint_val, {}).get("positive_pad", ""),
         )
         comp_map[rid] = comp_info
         snapshot.components.append(comp_info)

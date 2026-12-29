@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>琢磨 Zhuomo · 第一次试用</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f3;color:#163b39;font:15px/1.7 "Microsoft YaHei UI",sans-serif}
+main{max-width:960px;margin:auto;padding:24px}header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{margin:0 0 18px}header b{font-size:20px}small,footer{color:#536e69;font-size:13px}
+section{padding:24px 28px;border:1px solid #dbe6e1;background:white;border-radius:16px;margin:15px 0}
+.hero{background:#103735;color:#f3fffa;display:grid;grid-template-columns:1.2fr 1fr;align-items:center;gap:22px;padding:28px}
+h1,h2,p{margin:0 0 10px}h1{font-size:clamp(22px,3vw,31px);line-height:1.35}h2{font-size:19px}
+.hero p{color:#c9e0da}.hero a,button{display:inline-block;font:inherit;font-weight:bold;text-decoration:none;border:none;border-radius:8px;padding:9px 16px;cursor:pointer}
+.hero a{background:#a6f0cf;color:#0a453b;margin-top:4px}button{background:#006c5d;color:white}a{color:#006c5d}svg{width:100%;display:block}
+textarea{display:block;width:100%;height:198px;border:1px solid #c8ded7;border-radius:8px;padding:14px;font:14px/1.7 "Microsoft YaHei",sans-serif;color:#193e3c;background:#f6faf8;margin:10px 0;resize:vertical}
+code{overflow-wrap:anywhere;color:#125b54;background:#ecf5f0;padding:1px 4px}p:last-child{margin-bottom:0}
+summary{cursor:pointer;color:#17695a;font-weight:600}details{padding-top:10px}footer{padding:4px}
+@media(max-width:700px){main{padding:12px}.hero{grid-template-columns:1fr;gap:6px}section,.hero{padding:18px}svg{max-width:320px;margin:auto}textarea{height:265px}}
+</style>
+<main>
+<header><b>琢磨 Zhuomo</b><small>PCB 投板前检查　·　Windows x64 试用版</small></header>
+<section class="hero">
+<div><h1>这条供电走线绕了多远？</h1>
+<p>没有 PCB 也能试。打开交互报告，点第 2 项「C1 → U1.1」，再切换供电和地线路径。</p>
+<a href="sample/report.html" target="_blank" rel="noopener">打开样板报告　↗</a></div>
+<svg viewBox="0 0 330 160" role="img" aria-label="示例中两点相距 10 mm，供电走线 18 mm">
+<rect width="330" height="160" rx="14" fill="#0b2a2b"/>
+<g fill="none" stroke-linejoin="round"><path d="M65 113V33H265V113" stroke="#ffbe62" stroke-width="5"/><path d="M65 113H265" stroke="#d4efea" stroke-dasharray="5 5" stroke-width="2"/></g>
+<g fill="#ffbe62" stroke="#fff" stroke-width="3"><circle cx="65" cy="113" r="8"/><circle cx="265" cy="113" r="8"/></g>
+<g text-anchor="middle" font-size="14" fill="#effff8"><text x="165" y="60" fill="#ffca73">走线 18 mm</text><text x="165" y="104">直线 10 mm</text><text x="65" y="142">C1.1</text><text x="265" y="142">U1.1</text></g>
+</svg>
+</section>
+<section>
+<h2>让 AI 助手实际跑一遍</h2>
+<p>先把 ZIP 全部解压。在能读本地文件、运行命令的 AI 助手中打开包含 <code>SKILL.md</code> 的 <code>zhuomo</code> 文件夹，粘贴下面这段话。可用 Codex、Claude Code，或已接入 DeepSeek 且具备本地工具权限的 DSH。此方式无需安装 Skill。</p>
+<textarea readonly id="prompt" aria-label="可复制的试用提示词">请使用当前文件夹里的琢磨 Skill，先读取 SKILL.md。仅检查 sample/demo.epcb2 这块合成练习板。
+使用当前目录的 Zhuomo.exe，PowerShell 中写作 &amp; ".\Zhuomo.exe"。先完成环境检查，再用 summary --all-pins --json 读取工程。请用你自身的推理能力生成语义输入，通过 check --semantic 复核，并加 --offline-supply --no-doctor --json 和 --html。无需外部模型 API Key，不要联网查料。
+请将输出写到新的临时目录，保留已有文件。不要读取预生成的报告来替代检查。告诉我最需要复核的问题、图元依据、语义是否降级，以及新报告的路径。请勿修改 PCB、执行修复或安装软件。</textarea>
+<div class="row"><button id="copy">复制试用提示词</button><small id="note" role="status">也可以打开「01-发给AI.txt」手动复制。</small></div>
+<details><summary>想让 Codex 或 Claude Code 以后都能用？</summary>
+<p>双击同目录的 <code>Zhuomo.exe</code>，选「安装到 Codex」或「安装到 Claude Code」。新开会话，附上工程位置，输入「用琢磨检查这块板，只读并给我交互报告」。用 DSH 时按上面的文件夹方式运行。</p></details>
+</section>
+<section>
+<h2>不用 AI，直接检查自己的板子</h2>
+<p>双击 <code>Zhuomo.exe</code>，选「选择工程文件」或「选择目录」。支持嘉立创 EDA 专业版的 .eprj3 和 .epcb2。一个工程有多块板时，直接选目标 .epcb2。没有工程可选「打开样板报告」重新计算。</p>
+<p>本地静态检查无需另装 Python、配置模型密钥或连接 EDA。浏览器会自动打开报告，结果在 <code>%LOCALAPPDATA%\Zhuomo\reports</code>。静态检查不调用 AI，也不执行原生 DRC。</p>
+<details><summary>隐私、安装冲突与移除</summary>
+<p>使用 AI 时会消耗宿主额度，宿主可能将工程信息发给模型服务。首次试用建议只用合成样板。报告包含板图和布局，请勿直接分享保密资料。结果仅供工程复核。</p>
+<p>此版程序未经代码签名。仅在确认文件来源后运行。如被系统拦截，请保留安全设置，仍可查看样板报告。安装遇到不同版本会保留原文件，仍可用上面的免安装方法。参见 <a href="使用说明.txt">安装路径和移除说明</a>。</p></details>
+</section>
+<footer>用的哪种助手？哪一步最费时间？报告里哪一项对你有用？请先隐去项目和账号信息。</footer>
+</main>
+<script>
+const box=document.getElementById('prompt'),note=document.getElementById('note');
+document.getElementById('copy').onclick=async()=>{
+ box.focus();box.select();
+ try{await navigator.clipboard.writeText(box.value);note.textContent='已复制，可以粘贴到 AI 助手。'}
+ catch{note.textContent='提示词已选中，请按 Ctrl + C 复制。'}
+};
+</script>
+</html>

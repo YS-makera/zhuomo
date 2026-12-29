@@ -105,6 +105,8 @@ class ComponentInfo:
     attr_ids: dict[str, str] = field(default_factory=dict)
     lcsc_source: str = "missing"
     lcsc_candidates: list[str] = field(default_factory=list)
+    positive_pad: str = ""
+    value_source: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -240,6 +242,7 @@ class BoardSnapshot:
     incomplete_path_ids: set[str] = field(default_factory=set)
     # PCB component id -> physical pin number -> explicit schematic NC evidence.
     no_connect: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
+    source: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -347,6 +350,9 @@ class CheckReport:
     review_items: list[str] = field(default_factory=list)
 
     width_review: dict[str, Any] | None = None
+    source: dict[str, Any] = field(default_factory=dict)
+    preview: dict[str, Any] | None = None
+    topology: list[dict[str, Any]] = field(default_factory=list)
 
     def compared_findings(self, baseline: CheckReport | None):
         """Compare electrical instances without turning review items into findings."""
@@ -383,6 +389,9 @@ class CheckReport:
             "stats": self.stats,
             "semantic_context": self.semantic_context.to_dict(),
             "width_review": self.width_review,
+            "source": self.source,
+            "preview": self.preview,
+            "topology_review": self.topology,
             "drc_summary": self.drc_summary,
             "findings": [f.to_dict() for f in self.findings],
         }
@@ -401,11 +410,15 @@ class FixReport:
     rollback_reason: str | None = None
     fix_log_path: str | None = None
     apply_requested: bool = False
+    selection: dict[str, Any] = field(default_factory=dict)
+    undo: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "project_path": self.project_path,
             "apply_requested": self.apply_requested,
+            "selection": self.selection,
+            "undo": self.undo,
             "applied": self.applied,
             "backup_path": self.backup_path,
             "untouched_verified": self.untouched_verified,

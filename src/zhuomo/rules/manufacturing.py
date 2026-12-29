@@ -48,14 +48,18 @@ def pad_clearance_mm(p1: PadInfo, p2: PadInfo) -> float:
     return pad_to_geometry(p1).distance(pad_to_geometry(p2))
 
 
-def silkscreen_to_geometry(silk: SilkscreenInfo):
-    """Build shapely polygon for silkscreen text bbox in mm."""
+def silk_box(silk: SilkscreenInfo):
+    """Unrotated text envelope, shared by checks and both SVG views."""
     half_w = max(silk.width_mm, 0.2) / 2.0
     half_h = max(silk.height_mm, 0.2) / 2.0
     horizontal, _, vertical = silk.origin.partition("_")
     cx = silk.x_mm + half_w * {"LEFT": 1, "RIGHT": -1}.get(horizontal, 0)
     cy = silk.y_mm + half_h * {"BOTTOM": 1, "TOP": -1}.get(vertical, 0)
-    geom = box(cx - half_w, cy - half_h, cx + half_w, cy + half_h)
+    return cx - half_w, cy - half_h, cx + half_w, cy + half_h
+
+
+def silkscreen_to_geometry(silk: SilkscreenInfo):
+    geom = box(*silk_box(silk))
     if silk.angle:
         geom = affinity.rotate(geom, silk.angle, origin=(silk.x_mm, silk.y_mm))
     return geom
@@ -97,29 +101,40 @@ class SilkscreenOverlapRule(BaseRule):
         for silk in snapshot.silkscreens:
             sgeom = silkscreen_to_geometry(silk)
             colliding_ids: list[str] = []
+            clearances = []
+            kinds = []
 
             for pad in _same_side_pads(silk.layer_id, snapshot.pads):
                 pgeom = pad_to_geometry(pad)
-                if sgeom.distance(pgeom) < min_clearance - _EPS_MM:
+                dist = sgeom.distance(pgeom)
+                if dist < min_clearance - _EPS_MM:
+                    clearances.append(dist)
+                    kinds.append("焊盘")
                     colliding_ids.append(pad.id)
 
             for via in snapshot.vias:
                 dist = sgeom.distance(Point(via.x_mm, via.y_mm)) - (via.diameter_mm / 2.0)
                 if dist < min_clearance - _EPS_MM:
+                    kinds.append("过孔")
                     colliding_ids.append(via.id)
+                    clearances.append(max(0, dist))
 
             if colliding_ids:
+                gap = min(clearances)
+                obstacles = "、".join(dict.fromkeys(kinds))
+                detail = "包络重叠或接触" if gap <= _EPS_MM else f"净距 {gap:.3f} mm"
                 findings.append(
                     Finding(
                         rule_id=self.rule_id,
                         category=self.category,
                         severity="warning",
-                        message=f"丝印 '{silk.text}' ({silk.x_mm:.2f}, {silk.y_mm:.2f})mm 压在焊盘或过孔上（间距 < {min_clearance:.2f}mm）",
+                        message=f"丝印 '{silk.text}' ({silk.x_mm:.2f}, {silk.y_mm:.2f})mm 与{obstacles}{detail}（要求 ≥ {min_clearance:g} mm）",
                         coordinates_mm=[Point2D(silk.x_mm, silk.y_mm)],
                         element_ids=[silk.id, *colliding_ids],
                         fixable=True,
                         suggestion="将丝印平移至周边无焊盘/过孔的安全空位",
-                        metadata={"silkscreen_id": silk.id, "designator": silk.designator, "colliding_ids": colliding_ids},
+                        metadata={"silkscreen_id": silk.id, "designator": silk.designator, "colliding_ids": colliding_ids,
+                                  "clearance_mm": gap, "required_mm": min_clearance},
                     )
                 )
         return findings

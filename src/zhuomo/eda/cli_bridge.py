@@ -182,7 +182,10 @@ class LcedaCliBridge:
         """Run native PCB DRC check inside the editor session."""
         # The legacy verbose API returns groups, not individual violations.
         js = "return await eda.pcb_Drc.checkDetailed();"
-        val = self.invoke(session_id, js, timeout_ms=90000)
+        return self.validate_pcb_drc(self.invoke(session_id, js, timeout_ms=90000))
+
+    @staticmethod
+    def validate_pcb_drc(val: Any) -> dict[str, Any]:
         if not isinstance(val, dict) or val.get("state") not in ("passed", "failed"):
             raise LcedaCliError("原生 DRC 未完成或不可用，需 EDA 4.1.93+")
         items = val.get("violations")

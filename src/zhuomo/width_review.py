@@ -19,6 +19,8 @@ def _digest(value: Any) -> str:
 
 
 def _project_digest(board: BoardSnapshot) -> str:
+    if board.source.get("format") == "epro2":
+        return board.source["sha256"]
     root = board.project_path
     descriptors = (p for p in root.rglob("*.eprj3") if ".zhuomo_backups" not in p.parts)
     files = [*board.sch_files, *descriptors]

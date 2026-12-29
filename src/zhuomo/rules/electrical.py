@@ -11,7 +11,7 @@ from shapely import STRtree
 from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
-from zhuomo.ai.semantic import resolve_supply
+from zhuomo.ai.semantic import name_index, resolve_name, resolve_supply
 from zhuomo.rules.manufacturing import pad_to_geometry
 from shapely.ops import unary_union
 
@@ -73,17 +73,23 @@ def _matches_any(text: str, compiled: list[re.Pattern[str]]) -> bool:
 WIDTH_TOLERANCE_MM = 1e-4
 
 
+def _net_names(snapshot):
+    return name_index(set(snapshot.nets) | {t.net_name.strip() for t in snapshot.tracks}
+                      | {p.net_name for p in snapshot.pads})
+
+
 def power_tracks(snapshot: BoardSnapshot, rule_cfg: dict[str, Any], semantic: SemanticContext):
     """Yield all eligible tracks, including those above the current threshold."""
     default = float(rule_cfg.get("default_min_width_mm", 0.50))
     patterns = _compile_patterns(list(rule_cfg.get("power_net_patterns", [])))
-    rails = {k.upper(): float(v) for k, v in semantic.power_rail_min_width_mm.items()}
+    names = _net_names(snapshot)
+    rails = {resolve_name(names, k): float(v) for k, v in semantic.power_rail_min_width_mm.items()}
     for trk in snapshot.tracks:
         net = trk.net_name.strip()
         if not net:
             continue
-        if net.upper() in rails:
-            yield trk, net, rails[net.upper()], semantic.source if semantic.is_model_driven else "static"
+        if net in rails:
+            yield trk, net, rails[net], semantic.source if semantic.is_model_driven else "static"
         elif _matches_any(net, patterns):
             yield trk, net, default, "static_fallback" if semantic.is_model_driven else "static"
 
@@ -197,8 +203,9 @@ class CriticalRefGndRule(BaseRule):
 
         use_model = semantic.is_model_driven and "critical_nets" not in semantic.invalidated_fields
         if use_model:
-            critical_set = {n.upper() for n in semantic.critical_nets}
-            is_critical = lambda net: net.upper() in critical_set
+            names = _net_names(snapshot)
+            critical_set = {resolve_name(names, n) for n in semantic.critical_nets}
+            is_critical = lambda net: net in critical_set
         else:
             is_critical = lambda net: _matches_any(net, patterns)
 
@@ -432,3 +439,84 @@ class DecouplingDistanceRule(BaseRule):
                     )
                 )
         return findings
+
+
+class CapPolarityRule(BaseRule):
+    """Report evidence of reversed polarity, never infer it from pad order alone."""
+    rule_id = "ELEC_CAP_POLARITY"
+    category = "electrical"
+    _positive = re.compile(
+        r"(?:VCC|VDD|VBUS|VIN|VBAT|VOUT|AVDD|DVDD|\+?\d+(?:\.\d+)?V\d*(?:[ _-]?IN)?)", re.I)
+
+    def check(self, snapshot, rule_cfg, semantic):
+        grouped = defaultdict(list)
+        for p in snapshot.pads:
+            grouped[p.component_id].append(p)
+        findings = []
+        for c in snapshot.components:
+            pair = grouped[c.id]
+            if len(pair) != 2 or not re.fullmatch(r"C\d+", c.designator, re.I):
+                continue
+            marked = [p for p in pair if p.pin_name.strip().upper() in {"+", "POS", "POSITIVE"}]
+            signs = {p.pad_number for p in marked}
+            if c.positive_pad:
+                signs.add(c.positive_pad)
+            if len(signs) != 1 or pair[0].pad_number == pair[1].pad_number:
+                continue
+            pos, neg = sorted(pair, key=lambda p: p.pad_number not in signs)
+            if not pos.pad_number or pos.pad_number not in signs or not neg.pad_number:
+                continue
+            if pos.net_name.upper() not in {"GND", "AGND", "DGND", "PGND"}:
+                continue
+            if not self._positive.fullmatch(neg.net_name) or re.fullmatch(r"\+?0+(?:\.0+)?V0*(?:[ _-]?IN)?", neg.net_name, re.I):
+                continue
+            reason = "封装正负标记" if c.positive_pad else "正极引脚名"
+            findings.append(Finding(
+                self.rule_id, self.category, "warning",
+                f"{c.designator} 疑似反接 · {reason}指向 {pos.pad_number} 脚，接 {pos.net_name}，"
+                f"{neg.pad_number} 脚接 {neg.net_name}",
+                coordinates_mm=[Point2D(pos.x_mm, pos.y_mm), Point2D(neg.x_mm, neg.y_mm)],
+                element_ids=[pos.id, neg.id],
+                suggestion="核实料号是否有极性，并核对正负端映射、实际电压与装配方向。确认前暂停投板和上电。",
+                metadata=dict(designator=c.designator, evidence=reason, positive_pad=pos.pad_number,
+                              positive_net=pos.net_name, other_net=neg.net_name, part=c.lcsc_part)))
+        return findings
+
+
+class PassiveSameNetRule(BaseRule):
+    """Flag physical two-terminal R/C parts with both terminals on the same named net."""
+    rule_id = "ELEC_PASSIVE_SAME_NET"
+    category = "electrical"
+
+    def check(self, snapshot, rule_cfg, semantic):
+        by_component = defaultdict(list)
+        for pad in snapshot.pads:
+            if pad.component_id:
+                by_component[pad.component_id].append(pad)
+        results = []
+        for c in snapshot.components:
+            pads = by_component[c.id]
+            if len(pads) != 2 or not re.fullmatch(r"[RC][0-9]+", c.designator, re.I):
+                continue
+            a, b = sorted(pads, key=lambda p: p.pad_number)
+            if (not a.pad_number.strip() or not b.pad_number.strip() or a.pad_number == b.pad_number
+                    or a.id == b.id or snapshot.no_connect.get(c.id)
+                    or not same_known_net(a.net_name, b.net_name)):
+                continue
+            net = a.net_name
+            if re.fullmatch(r"(?:N\.?C\.?|NO[ _-]?CONNECT|UNCONNECTED)(?:[_.-]?\d+)?", net.strip(), re.I):
+                continue
+            if any(p.id in snapshot.incomplete_path_ids for p in pads):
+                continue
+            kind = "电阻" if c.designator.upper().startswith("R") else "电容"
+            origin = {"device": "器件库默认值", "pcb": "PCB 实例", "schematic": "原理图实例"}
+            rating = f"{origin.get(c.value_source, '数值')} {c.value}" if c.value else "数值待核"
+            results.append(Finding(
+                self.rule_id, self.category, "warning",
+                f"{c.designator} · {kind}两端同网（{rating}），{a.pad_number} 脚和 {b.pad_number} 脚均接 {net}",
+                coordinates_mm=[Point2D(p.x_mm, p.y_mm) for p in (a, b)],
+                element_ids=[a.id, b.id],
+                suggestion="核对两端网络标签及设计意图。排除预留、跳线或特殊布局后再决定是否改接。",
+                metadata=dict(designator=c.designator, net=net, value=c.value, value_source=c.value_source,
+                              pad_numbers=[a.pad_number, b.pad_number])))
+        return results

@@ -23,6 +23,7 @@ from zhuomo.ai.semantic import (
 )
 from zhuomo.eda.cli_bridge import LcedaCliBridge, LcedaCliError
 from zhuomo.eda.eprj3_parser import load_project_snapshot
+from zhuomo.fixer import guided
 from zhuomo.fixer.engine import FixEngine
 from zhuomo.reporting.formatter import format_check_report, format_fix_report
 from zhuomo.rules.base import RuleEngine
@@ -68,7 +69,7 @@ def _find_open_session(bridge: LcedaCliBridge, project_dir: Path) -> str | None:
     return None
 
 
-def _activate_pcb(bridge: LcedaCliBridge, session_id: str, project_dir: Path) -> None:
+def _check_pcb(bridge: LcedaCliBridge, session_id: str, project_dir: Path) -> dict[str, Any]:
     """把选中的那块 PCB 在当前会话里打开，否则 DRC 没有画布订阅。"""
     from zhuomo.eda.eprj3_parser import parse_log_file, resolve_project_files
 
@@ -92,11 +93,13 @@ def _activate_pcb(bridge: LcedaCliBridge, session_id: str, project_dir: Path) ->
         if (!tab || !await eda.dmt_EditorControl.waitForDocumentReady(tab, 20000))
             return "PCB 画布未就绪";
         const current = await eda.dmt_SelectControl.getCurrentDocumentInfo();
-        return current?.uuid === uuid ? true : "活动图页与目标 PCB 不一致";
+        if (current?.uuid !== uuid) return "活动图页与目标 PCB 不一致";
+        return await eda.pcb_Drc.checkDetailed();
     """ % json.dumps(doc.uuid)
-    ready = bridge.invoke(session_id, js, timeout_ms=50000)
-    if ready is not True:
-        raise LcedaCliError(f"无法激活目标 PCB: {ready}")
+    result = bridge.invoke(session_id, js, timeout_ms=140000)
+    if isinstance(result, str):
+        raise LcedaCliError(f"无法激活目标 PCB: {result}")
+    return bridge.validate_pcb_drc(result)
 
 
 def _make_drc_runner(lceda_path: str | None) -> Any:
@@ -115,8 +118,7 @@ def _make_drc_runner(lceda_path: str | None) -> Any:
             target = next(project_dir.glob("*.eprj3"), project_dir)
             session_id = bridge.open_project(target, headless=True)
             opened_by_us = True
-            _activate_pcb(bridge, session_id, project_dir)
-            return bridge.run_pcb_drc(session_id)
+            return _check_pcb(bridge, session_id, project_dir)
         except LcedaCliError as exc:
             return {"passed": False, "violationCount": -1, "error": str(exc)}
         finally:
@@ -233,7 +235,7 @@ def _load_snapshot_checked(project: str | Path) -> Any:
         raise
     except Exception as exc:  # noqa: BLE001 - 任何解析异常都转成可读提示
         raise SystemExit(
-            f"解析工程失败（不是有效的 .eprj3 工程？）: {project_path}\n  {type(exc).__name__}: {exc}"
+            f"解析工程失败: {project_path}\n  {type(exc).__name__}: {exc}"
         ) from exc
 
     if snapshot.pcb_file is None:
@@ -268,6 +270,7 @@ def _cmd_summary(args: argparse.Namespace) -> int:
                                         offset=args.offset, all_pins=args.all_pins)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
+    summary["source"] = snapshot.source
     if args.json:
         print(json.dumps(summary, indent=2, ensure_ascii=False))
         return 0
@@ -306,6 +309,22 @@ def _cmd_path(args: argparse.Namespace) -> int:
 def _cmd_check(args: argparse.Namespace) -> int:
     from zhuomo.width_review import prepare_width_review
 
+    if args.quick:
+        if args.html is not None or args.output is not None:
+            raise SystemExit("--quick 自动生成 HTML 和 JSON，请移除 --html、--output。"
+                             "指定位置只需 --report-dir <工程外可写父目录>。")
+        if any(v is not None for v in (args.provider, args.base_url, args.model, args.timeout,
+                                      args.review, args.rules)):
+            raise SystemExit("--quick 仅使用本地规则或宿主语义，输出到全新目录。请用 --report-dir 指定父目录。")
+        if args.semantic is not None and not args.expect_source:
+            raise SystemExit("快速复检需用 --expect-source 传入首次报告的 source.sha256")
+        args.no_doctor = args.offline_supply = True
+        if args.semantic is None:
+            args.static_only = True
+        from zhuomo.quick import progress
+        progress("离线检查工程")
+    elif args.preview or args.report_dir:
+        raise SystemExit("--preview 和 --report-dir 需要配合 --quick")
     if args.review is not None:
         if not args.review or (args.semantic is None and not args.static_only):
             raise SystemExit("--review 需配合原 --semantic 文件或 --static-only，不能重新请求模型")
@@ -320,7 +339,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             path = Path(filename).resolve()
             if args.review and path.exists():
                 raise SystemExit("复检输出文件已存在，请另选文件名以保留原报告")
-            if (path.suffix.lower() in {".eprj3", ".epcb2", ".esch2"} or path in inputs
+            if (path.suffix.lower() in {".eprj3", ".epcb2", ".esch2", ".epro2", ".eprj2", ".epru", ".ecfg", ".epan2"} or path in inputs
                     or (path.exists() and path.stat().st_nlink > 1)):
                 raise SystemExit("输出路径不得覆盖工程文件、输入文件或多重硬链接")
 
@@ -349,6 +368,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
     cfg = load_rules_config(override_path=args.config)
     snapshot = _load_snapshot_checked(args.project)
+    if args.expect_source is not None:
+        from zhuomo.quick import check_binding
+        check_binding(snapshot, args.expect_source)
     supply_client = LcscLookupClient(enable_network=not args.offline_supply)
 
     if not getattr(args, "no_doctor", False):
@@ -410,6 +432,13 @@ def _cmd_check(args: argparse.Namespace) -> int:
         for finding, state in report.compared_findings(baseline):
             if state in ("仅静态", "仅语义", "仅复核"):
                 report.review_items.append(f"{state} · {finding.rule_id} · {finding.message}")
+    if args.quick:
+        from zhuomo.quick import publish
+        try:
+            return publish(snapshot, report, baseline, cfg, supply_client, args)
+        except (ValueError, OSError) as exc:
+            raise SystemExit(f"首检失败，未修改工程。{exc}") from exc
+
     def write_report(path: Path, content: str) -> None:
         try:
             with path.open("x" if args.review else "w", encoding="utf-8") as stream:
@@ -435,43 +464,80 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 def _cmd_fix(args: argparse.Namespace) -> int:
     cfg = load_rules_config(override_path=args.config)
+    if Path(args.project).suffix.lower() == ".epro2":
+        raise SystemExit("导出包只读，请在官方客户端将原工程另存为 .eprj3 再预览修复。")
     original = _load_snapshot_checked(args.project)
+    only_rules = set(args.rules) if args.rules else None
+    try:
+        selection = guided.read_selection(args.selection, original.source["sha256"]) if args.selection else None
+    except (OSError, ValueError, RecursionError) as exc:
+        raise SystemExit(f"选择文件不可用。{exc}") from exc
+    if original.source["issues"]:
+        if selection is not None and only_rules is None:
+            only_rules = {guided.SILK}
+        if guided.isolated_outline(original) is None or only_rules != {guided.SILK}:
+            raise SystemExit("工程完整性待核，已阻止修复。" + "；".join(original.source["issues"]))
+        if args.apply and (selection is None or args.no_drc):
+            raise SystemExit("原理图连接待核。丝印写入需要 --selection 和原生 DRC。")
+    if args.expect_source is not None:
+        from zhuomo.quick import check_binding
+        check_binding(original, args.expect_source)
     supply_client = LcscLookupClient(enable_network=not args.offline_supply)
     drc_runner = None if (args.no_drc or not args.apply) else _make_drc_runner(args.lceda_path)
 
     if args.apply and not args.no_drc and drc_runner is None:
         raise SystemExit("原生 DRC 未连接，已阻止写入。连接 EDA 或明确指定 --no-drc 仅做内置复检。")
-    only_rules = set(args.rules) if args.rules else None
     confirmed_lcsc = _parse_lcsc_pairs(getattr(args, "confirm_lcsc", None))
     fixer = FixEngine(cfg, supply_client=supply_client, drc_runner=drc_runner)
 
-    def execute():
-        return fixer.run(args.project, apply=args.apply, only_rules=only_rules,
-                         confirmed_lcsc=confirmed_lcsc or None, fix_log_path=args.fix_log)
-
-    if args.html:
-        from zhuomo.reporting.fix_view import render_fix
-
-        target = Path(args.html)
+    if args.open_progress and not (args.apply and args.html):
+        raise SystemExit("--open-progress 需要 --apply 和独立的 --html 报告")
+    target = Path(args.html) if args.html else None
+    if target:
         if target.suffix.lower() != ".html" or (args.fix_log and Path(args.fix_log).resolve() == target.resolve()):
             raise SystemExit("--html 需要独立的新 .html 文件")
         try:
-            stream = target.open("x", encoding="utf-8")
+            target.touch(exist_ok=False)
         except OSError as exc:
             raise SystemExit(f"无法新建修复报告，尚未执行修复 {exc}") from exc
-        with stream:
-            report = execute()
+
+    from contextlib import nullcontext
+    from zhuomo.reporting.progress import FixProgress
+    from zhuomo.fixer.engine import _replace_bytes
+
+    with (FixProgress(target, args.open_progress) if args.apply else nullcontext()) as live:
+        report = fixer.run(args.project, apply=args.apply, only_rules=only_rules,
+                           confirmed_lcsc=confirmed_lcsc or None, fix_log_path=args.fix_log,
+                           expected_source=original.source["sha256"], selection=selection,
+                           progress=live.update if live else None)
+        if target:
+            from zhuomo.reporting.fix_view import render_fix
             try:
-                stream.write(render_fix(original, report))
-                stream.flush()
+                html = render_fix(original, report, elapsed=live.elapsed if live else None)
+                _replace_bytes(target, html.encode("utf-8"))
             except (OSError, ValueError) as exc:
                 print(format_fix_report(report, as_json=args.json))
                 raise SystemExit(f"修复流程已结束，HTML 输出失败，请核对修复结果 {exc}") from exc
-    else:
-        report = execute()
+    if live:
+        live.finish(report)
     rendered = format_fix_report(report, as_json=args.json)
     print(rendered)
     return 1 if report.rollback_reason else 0
+
+
+def _cmd_undo(args: argparse.Namespace) -> int:
+    from zhuomo.fixer.undo import undo
+    try:
+        result = undo(args.project, apply=args.apply, expected=args.expect_source, fix_log=args.fix_log)
+    except (ValueError, OSError, RecursionError) as exc:
+        raise SystemExit(f"撤销失败。{exc}") from exc
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print("已撤销" if args.apply else "撤销预览 · 未写入", result["pcb"], result["removed_bytes"], "字节")
+        if not args.apply:
+            print("确认后追加 --apply --expect-source", result["source_sha256"])
+    return 0
 
 
 def _cmd_nl_config(args: argparse.Namespace) -> int:
@@ -640,7 +706,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.set_defaults(func=_cmd_doctor)
 
     p_sum = sub.add_parser("summary", help="导出精简电路摘要（供宿主 Agent 零配置生成语义标注）")
-    p_sum.add_argument("project", help="工程目录或 .eprj3 文件路径")
+    p_sum.add_argument("project", help="工程目录、.eprj3、.epcb2 或可读 .epro2")
     p_sum.add_argument("--max-components", type=int, default=None, help="默认导出全部器件，指定上限仅供预览，优先保留 U*/C*")
     p_sum.add_argument("--json", action="store_true", help="输出 JSON")
     p_sum.add_argument("--offset", type=int, default=0, help="按器件偏移分页，从 0 开始")
@@ -648,15 +714,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_sum.set_defaults(func=_cmd_summary)
 
     p_path = sub.add_parser("path", help="只读测量两焊盘之间的同层直线段路径")
-    p_path.add_argument("project", help="工程目录或 .eprj3 文件路径")
+    p_path.add_argument("project", help="工程目录、.eprj3、.epcb2 或可读 .epro2")
     p_path.add_argument("start", help="起点 位号.脚号，如 C3.1")
     p_path.add_argument("end", help="终点 位号.脚号，如 U2.8")
     p_path.add_argument("--layer", type=int, default=1, help="铜层 ID，默认 1 顶层")
     p_path.add_argument("--json", action="store_true", help="输出 JSON")
     p_path.set_defaults(func=_cmd_path)
 
-    p_chk = sub.add_parser("check", help="只读运行 12 条投板前检查规则")
-    p_chk.add_argument("project", help="工程目录或 .eprj3 文件路径")
+    p_chk = sub.add_parser("check", help="只读运行 14 条投板前检查规则")
+    p_chk.add_argument("project", help="工程目录、.eprj3、.epcb2 或可读 .epro2")
     p_chk.add_argument("--config", default=None, help="自定义 YAML 规则覆盖文件")
     p_chk.add_argument("--static-only", action="store_true", help="仅使用纯静态规则，不调用 AI 语义标注")
     p_chk.add_argument("--semantic", default=None, metavar="FILE_OR_DASH", help="传入外部语义标注 JSON 文件路径或 '-' 从 stdin 读取（host-agent 零配置模式）")
@@ -673,10 +739,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--output", default=None, help="保存报告至文件")
     p_chk.add_argument("--lceda-path", default=None, help="显式指定 lceda-pro.exe 路径（用于环境预检）")
     p_chk.add_argument("--no-doctor", action="store_true", help="跳过执行前的 lceda-pro 环境预检")
+    p_chk.add_argument("--quick", action="store_true", help="离线首检，生成板图、分组清单与全引脚摘要")
+    p_chk.add_argument("--report-dir", type=Path, help="首检输出的工程外父目录，默认优先使用工作区 reports/zhuomo，每次新建子目录")
+    p_chk.add_argument("--preview", action="store_true", help="同时预览局部修复，不写原件")
+    p_chk.add_argument("--expect-source", help="绑定首检 source.sha256，工程变化则停止")
     p_chk.set_defaults(func=_cmd_check)
 
     p_fix = sub.add_parser("fix", help="安全局部修复（默认只输出 diff 预览，传 --apply 才落盘）")
-    p_fix.add_argument("project", help="工程目录或 .eprj3 文件路径")
+    p_fix.add_argument("--expect-source", help="绑定首检 source.sha256，工程变化则停止")
+    p_fix.add_argument("project", help="可写工程目录、.eprj3 或 .epcb2")
     p_fix.add_argument("--apply", action="store_true", help="确认落盘写入工程（默认仅预览）")
     p_fix.add_argument("--config", default=None, help="自定义 YAML 规则覆盖文件")
     p_fix.add_argument("--rules", nargs="*", default=None, help="只修复指定规则 ID")
@@ -692,7 +763,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_fix.add_argument("--json", action="store_true", help="输出 JSON")
     p_fix.add_argument("--html", help="新建独立的修复前后对比 .html，默认仅预览")
+    p_fix.add_argument("--selection", type=Path, help="只处理预览页导出的所选操作 JSON")
+    p_fix.add_argument("--open-progress", action="store_true", help="写入时打开本地进度页，结束后显示 --html 报告")
     p_fix.set_defaults(func=_cmd_fix)
+
+    p_undo = sub.add_parser("undo", help="预览撤销最近一次可验证的修复，仅恢复目标 PCB")
+    p_undo.add_argument("project")
+    p_undo.add_argument("--apply", action="store_true", help="确认撤销，需绑定预览版本")
+    p_undo.add_argument("--expect-source", help="撤销预览返回的 source_sha256")
+    p_undo.add_argument("--fix-log", help="指定修复时生成的日志")
+    p_undo.add_argument("--json", action="store_true")
+    p_undo.set_defaults(func=_cmd_undo)
 
     p_nl = sub.add_parser("nl-config", help="将自然语言工艺要求转为 YAML 规则覆盖配置")
     p_nl.add_argument("instruction", help="自然语言要求，如 '四层板，过孔离板边 0.4mm'")

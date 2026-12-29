@@ -1,7 +1,7 @@
 # 琢磨 Zhuomo
 
 [![CI](https://github.com/YS-makera/zhuomo/actions/workflows/ci.yml/badge.svg)](https://github.com/YS-makera/zhuomo/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-236%20passed%20%7C%2012%20Golden%20100%25-brightgreen)
+![Tests](https://img.shields.io/badge/tests-246%20passed%20%7C%2012%20Golden%20100%25-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -11,13 +11,29 @@
 
 **核心分工**：AI 负责电路语义与决策输入（关键网络、去耦配对、电源轨线宽、替代料排序、自然语言工艺配置），纯 Python 负责毫米级几何计算、修改预览、写后重读与原生明细级 DRC 恶化逐字节回滚。模型判断仍需工程师复核。
 
+### 先看这块板最需要复核的三件事
+
+安装当前源码版 CLI 和 Skill 后，在 Agent 里说「用琢磨检查这个工程，给我板图和修复预览」。默认只读，不需要额外模型密钥。也可以直接运行
+
+```powershell
+zhuomo check ".\项目\示例.eprj3" --quick --preview --json
+```
+
+首检只运行一次。`--quick` 自动生成 HTML 和 JSON，不要同时加 `--html` 或 `--output`。进度写入标准错误流，标准输出保留 JSON。建议从工程外的可写工作区执行。默认写到当前目录的 `reports/zhuomo/check-…`，位置在工程内或不可写时，Windows 会尝试 `%LOCALAPPDATA%\Zhuomo\reports`。报告含工程信息，请勿提交到共享仓库。
+
+指定位置时加 `--report-dir "<工程外可写父目录>"`。程序会新建独立子目录，权限被拒时直接提示，不会改写到别处。只有目录重名才会换名，最多尝试 5 次。
+
+在 PowerShell 中直接运行上面的命令，避免重定向输出。让 Agent 打开检查报告时，它会先用返回 JSON 的顶层 `html` 打开 `report.html`，可按网络或问题类型筛选定位。修复预览是第二个入口，路径取自 `preview` 对象的 `html` 字段。`preview.planned` 是已生成的方案数，`skipped` 是跳过数，`blocked` 说明无法预览的原因。`summary` 指向全引脚摘要，`details` 保留逐条证据。首检使用本地静态规则，不联网查料，不运行原生 DRC。需要 AI 判断时再说「深入分析电路」，宿主读取摘要并通过 `--quick --semantic labels.json --expect-source <首检的source.sha256>` 绑定同一版本重新检查。
+
+支持 `.eprj3` 工程、`.epcb2` 和只读的单板 `.epro2` ZIP（唯一明文 `.epru`，最大 64 MiB）。其他封装需在嘉立创 EDA 打开用户指定原件并另存为 `.eprj3`。多板请选择具体 PCB。导线组缺失时需在原工程核实连接。仅在缺组线段坐标完整、板框可核验且预览明确放行时允许丝印移位。指纹只证明两次读取的输入内容一致，不能证明历史副本等同于原件。旧版 Windows 包未包含新入口。
+
 **Windows 首次试用**　已有试用包时，解压后双击 `Zhuomo.exe`，选「打开样板报告」，在浏览器点选 C1 → U1.1 对比 10 mm 直线与 18 mm 走线。也可选择自己的工程进行离线静态检查。使用已有 AI 助手时再选择安装宿主 Skill，新开会话并提供工程位置。无需另外申请模型 Key。详见 [Windows 试用说明](docs/Windows试用说明.txt)。
 
 **快速入口**：[评审核验入口](docs/评审快速核验入口.md) · [安装后 3 分钟离线演示](#3-分钟验证它能跑不装-eda不配-key) · [三块开源真板对照](#开源广场真实工程实测对照) · [多模型实测记录](#多模型厂商实测记录) · [目标验收表](#目标验收表)
 
 > **当前版本状态（Public Beta · 公开测试中）**
-> - **已验证可用**：12 条投板前只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告（`check --html`）、零配置宿主 Agent Skill（`summary` + `--semantic`）、免 Key 嘉立创 SMT / LCSC 实时查料（含并发预取与熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
-> - **实测证据**：自动化 `236 tests OK` + Golden `12/15/0/0`；[三块开源广场真板对照](#开源广场真实工程实测对照)已完成三轮几何修复复测与人工工程复核（687 段供电线宽召回 **`37.7% → 96.2%`**，内电层面积与 EDA 导出 Gerber 交叉校验 `871.3 vs 867.7 mm²`）；555 临时副本已用 EDA `4.1.128` 原生 `pcb_Drc.checkDetailed` 实测覆盖全部 5 类自动修复与回滚。
+> - **已验证可用**：14 条投板前只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告（`check --html`）、零配置宿主 Agent Skill（`summary` + `--semantic`）、免 Key 嘉立创 SMT / LCSC 实时查料（含并发预取与熔断降级）、自定义 OpenAI 兼容端点（`--base-url` / `--model`）。
+> - **实测证据**：自动化 `246 tests OK` + Golden `12/15/0/0`；[三块开源广场真板对照](#开源广场真实工程实测对照)已完成三轮几何修复复测与人工工程复核（687 段供电线宽召回 **`37.7% → 96.2%`**，内电层面积与 EDA 导出 Gerber 交叉校验 `871.3 vs 867.7 mm²`）；555 临时副本已用 EDA `4.1.128` 原生 `pcb_Drc.checkDetailed` 实测覆盖全部 5 类自动修复与回滚。
 > - **进行中与使用边界**：[阶段四多模型实测](#多模型厂商实测记录)已锁定 `555-v1` 固定任务；**官方已测 6/6 家、通过 6/6 家**（Batch 3：DeepSeek `deepseek-flash`、月之暗面 `kimi-k3.1-pro`、通义千问 `qwen3.8-max`、智谱 `glm-5.4`、MiniMax `MiniMax-M4`、Google `gemini-3.5-flash` 均 5/5；通义千问另有 `qwen4-max` 4/5 与 Batch 2 `qwen-plus` 4/5、`qwen-max` 1/5 未通过；Google `gemini-pro-latest` 429；Batch 1 4/5 留档），同厂商只计一次。自动写盘建议先在工程副本验证，完整边界见 [当前状态与边界](#当前状态与边界)。
 
 ## 先看一块板
@@ -67,11 +83,36 @@
 
 ## 核心能力
 
-### 1. 12 条投板前检查规则（3 大类）
+### 1. 14 条投板前检查规则（3 大类）
+
+**没有 PCB 也可以试用**　运行 `zhuomo start --demo`，打开返回的本地报告。练习板是合成样例，料号仅作演示。点击「阻容两端同网」能看到 R1 的两个焊盘分别标出 1、2 和 GND。再点「查看修复对比」，本次仅预览移动丝印。接线问题需要结合电路用途确认，程序不会擅自改网。
+
+**数值来源**　离线首检的 `summary.json` 中，`value_source` 标明 PCB 实例（`pcb`）、原理图实例（`schematic`）或器件库默认值（`device`）。按此顺序读取，显式清空、同级冲突或未解析的表达式均保留为空。默认值只说明工程里的标注，采购和装配需另核 BOM。两端同网规则仅检查标准 R/C 数字位号、两个不同脚号且网络名完全相同的有效焊盘，跳线、预留位及特殊布局须人工判断。
+
+**查看丝印遮挡**　运行 `zhuomo check "<工程>" --quick --preview --json` 后打开返回的 `html`，点击「丝印间距与遮挡」，或在报告地址末尾加 `#silk`。位号和独立文字按原锚点、角度及字高绘制。黄框是估算的文字边界，红色标出与焊盘或过孔的交集，橙色标出进入最小间距的区域。未模拟精确字体、阻焊开窗及所有封装图形。
+
+**丝印如何找空位**　先按八个方向试移。若没有合适位置，且能确认单一闭合板框，则沿文字自身方向展开二维网格搜索。默认半径 2 mm，网格步长 0.05 mm。搜索保留文字朝向，按实际写入精度核对间距与位移，找不到合适位置就跳过。修复对比显示规划时文字包络到同面焊盘、贯通焊盘或过孔的最小估算净距。请同时核对移位后标注与引脚的对应关系。
+
+**只修你选的项目**　打开 `preview.html`，勾选后点「导出所选 JSON」，交给 Agent 复核。也可以直接告诉 Agent「只预览 C13，先别写入」。用户确认当前方案后，Agent 才能让琢磨写入并复检。跳过的项目留给人工处理。
+
+```powershell
+zhuomo fix "<工程>" --selection "<导出的.json>" --offline-supply --json
+zhuomo undo "<工程>" --json
+```
+
+上面两条命令都只预览。确认修改时在第一条后加 `--apply`。确认撤销时在第二条后加 `--apply --expect-source <撤销预览返回的source_sha256>`。操作前请保存并关闭目标工程。撤销只恢复本次写入的 PCB，工程或备份已变化时会停止。修复日志默认在工程根目录，也可用 `--fix-log` 指向本次备份目录里的 `fix_log.json`。
+
+**快速查看与选项复核**　打开 `report.html` 后用左右方向键切换当前分组的记录。丝印记录可点「查看此项移位」直接跳转。修复页支持按位号、图元 ID 或规则搜索。「选中可见项」仅选中筛选结果，清除搜索仍保留勾选。导出包含全部已选项，点「只看已选」可逐一核对。分享检查报告时请保留同目录的 `preview.html`，其中可能包含工程信息。
+
+**写入时看进度**　确认要修改的项目后，保留复核时的参数，追加 `--apply --html "<尚不存在的文件.html>" --open-progress`。同一工程的多项修改建议放在一次确认和写入中。终端每 5 秒报告当前阶段和耗时，进度走 stderr，`--json` 的结果走 stdout。浏览器显示本地进度并自动切换为结果。关闭页面不会取消任务，切勿重复提交。远程终端可以省略 `--open-progress`。仅预览时不需要上述写入参数。
+
+**哪些情况会停止**　`preview.blocked` 表示只能查看证据和可用的移位示意。`preview.scope=silkscreen` 表示原理图连接仍待核，限制为所选丝印平移，写入必须经过原生 DRC。选择文件与工程指纹和重新计算的操作不符时，需重新预览。`.epro2` 始终只读。
+
+**电气复核**　仅在两脚电容具有明确正极脚名或能识别成对正负丝印时检查极性。未识别到标记不代表极性正确。正负端、料号和实际电压由人确认。大小写不同的网络分开检查，只有写法唯一时才允许忽略大小写匹配。
 
 | 类别 | 规则 ID | 检查内容 | 可自动修复 |
 | --- | --- | --- | --- |
-| 制造 | `MFG_SILKSCREEN_OVERLAP` | 丝印压焊盘或过孔 | 是 |
+| 制造 | `MFG_SILKSCREEN_OVERLAP` | 丝印与焊盘或过孔间距不足 | 是 |
 | 制造 | `MFG_VIA_TO_EDGE` | 过孔距板边过近（默认 `< 0.30mm`） | 是 |
 | 制造 | `MFG_PAD_SPACING` | 焊盘间距不足（默认 `< 0.30mm`） | 否 |
 | 制造 | `MFG_BOARD_OUTLINE_OPEN` | 板框未闭合存在开口 | 是 |
@@ -79,6 +120,8 @@
 | 供应链 | `SUP_OUT_OF_STOCK` | 立创编号无现货 | 否（AI 推荐替代料） |
 | 供应链 | `SUP_EOL_PART` | 器件停产 | 否（AI 推荐替代料） |
 | 供应链 | `SUP_FOOTPRINT_MISMATCH` | 封装与器件实际尺寸不匹配 | 否 |
+| 电气 | `ELEC_PASSIVE_SAME_NET` | 两端同网的两脚电阻、电容，显示脚号和目标网络 | 否 |
+| 电气 | `ELEC_CAP_POLARITY` | 正极接地、另一端接疑似正电源，提示人工复核 | 否 |
 | 电气 | `ELEC_POWER_TRACE_WIDTH` | 电源线过细（结合下游负载评估） | 否 |
 | 电气 | `ELEC_DANGLING_NET` | 悬空走线 / 未连接残线 | 仅限无已知铜接触的孤立候选 |
 | 电气 | `ELEC_CRITICAL_REF_GND` | 关键信号缺少完整参考地 | 否 |
@@ -174,7 +217,7 @@ $env:DEEPSEEK_API_KEY="your-key"
 
 ## 当前状态与边界
 
-已经实测可用的：12 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告、零配置 Agent Skill。当前处于公开测试期（阶段 5 试用准备中，六家厂商 Batch 3 实测已完成），对正式量产板执行 `--apply` 前建议先在工程副本试用。
+已经实测可用的：14 条只读检查、5 类局部自动修复 + 五道安全保险、`doctor` 环境自检、离线交互 HTML 定位报告、零配置 Agent Skill。当前处于公开测试期（阶段 5 试用准备中，六家厂商 Batch 3 实测已完成），对正式量产板执行 `--apply` 前建议先在工程副本试用。
 
 **已知限制**
 
@@ -316,7 +359,7 @@ py -3.12 run_tests.py
 
 | 案例名称 | 输入与验证内容 | 预期结果 |
 | --- | --- | --- |
-| 干净板基线测试（`clean_2layer` / `clean_4layer_12parts`） | 无缺陷的 2 层与 4 层合成 `.eprj3` 工程 | 12 条规则全部通过，`0` 误报 |
+| 干净板基线测试（`clean_2layer` / `clean_4layer_12parts`） | 无缺陷的 2 层与 4 层合成 `.eprj3` 工程 | 14 条规则全部通过，`0` 误报 |
 | 阈值边界值测试（`0.29 / 0.30 / 0.31mm`） | 对 `MFG_VIA_TO_EDGE` 与 `MFG_PAD_SPACING` 分别注入 `0.29`、`0.30`、`0.31mm` 间距 | `0.29mm` 精确命中报错，`0.30mm` 与 `0.31mm` 均通过 |
 | 5 项自动修复与零差异校验（`test_apply_fixes_all_five_rules_with_zero_untouched_diff`） | 同时注入丝印冲突、过孔贴边、板框开口、缺立创编号、悬空走线并执行 `--apply` | 自动备份原工程，5 项全部修复且复检告警归零，非目标图元零差异校验通过，生成 `fix_log.json` |
 | 过孔连接保护（[回归用例](tests/test_via_contact.py)） | 圆弧或同网走线中段接触过孔，或直线端点跟随移动 | 只有唯一端点距过孔中心不超过 0.001 mm 的直线才可跟随。预演检查支线、焊盘、过孔和实心铺铜的同网断连（含过孔自身与同网/未知网络过孔、焊盘的原有接触），以及异网或未知网络接触。通孔检查各铜层，随动线只看所在层，填充保留挖空。可疑填充或可能碰到仅有边界的异网铺铜时跳过。写后重读发现风险则回滚 |
@@ -326,11 +369,11 @@ py -3.12 run_tests.py
 
 | 立项目标项 | 当前状态 | 验收命令 / 证据 |
 | --- | --- | --- |
-| 12 条投板前检查规则（制造 4 + 供应链 4 + 电气 4） | 已完成初版（合成集 100% 检出）；真实 EDA 4.1.78 工程的 `.epcb2` 字段差异已修（`centerX/centerY`、`defaultPad`、`num`、`viaDiameter`、`STRING`、`LAYER_PHYS` 数组 id、多 PCB 选择），待更大真实板验证 | `py -3.12 run_tests.py`（[rules/](src/zhuomo/rules)） |
+| 14 条投板前检查规则（制造 4 + 供应链 4 + 电气 6） | 已完成初版（合成集 100% 检出）；真实 EDA 4.1.78 工程的 `.epcb2` 字段差异已修（`centerX/centerY`、`defaultPad`、`num`、`viaDiameter`、`STRING`、`LAYER_PHYS` 数组 id、多 PCB 选择），待更大真实板验证 | `py -3.12 run_tests.py`（[rules/](src/zhuomo/rules)） |
 | 3 项 AI 能力（电路语义标注 / 替代料推荐 / 自然语言转 YAML） | 555-v1 电路语义标注已通过 6/6 家官方实测。替代料推荐和自然语言转 YAML 已实现，待补独立演示证据 | `zhuomo check` / `zhuomo nl-config`（[ai/](src/zhuomo/ai)） |
 | 5 项局部自动修复 + 五道安全保险（dry-run/备份/退让/零差异/回滚） | 合成板与 555 临时副本（EDA 4.1.128 原生 DRC）均已覆盖全部 5 类：丝印（1→0，DRC 0→0）、板框（0.508 mm POLY 补齐，DRC 0→0）、过孔（S2 同网过孔/焊盘断连拦截 + 安全对照 1→0，DRC 0→0）、孤立走线（1→0，DRC 0→0 + 异常回滚）、料号补填（未确认退让 + `R1=C23186` 1→0，无新增 DRC） | `zhuomo fix [--apply]`（[fixer/](src/zhuomo/fixer)） |
 | 接入 `lceda-pro CLI`、`doctor` 探测与 `Agent Skill` 交付 | 已跑通 `lceda-pro doctor`；真实工程实测 `PCB_Drc` 联动通过（`passed=true`，0 违规） | `py -3.12 -m zhuomo doctor`（[skill/SKILL.md](skill/SKILL.md)） |
-| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（236 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
+| 可重建 Golden 测试集（边界值、多规模/板型、混合缺陷与回滚） | 已完成并全绿通过（246 单元测试 + 12 Golden 用例） | `py -3.12 run_tests.py`（[tests/golden/generator.py](tests/golden/generator.py)） |
 | 立创开源广场 3 块公开工程只读对照（静态 vs AI 语义） | 已完成首轮、三轮几何复测及遗留项人工工程复核；误报仅按指定网络线宽基准统计 | `zhuomo check <proj> [--static-only]` |
 | 多模型厂商同一任务兼容性实测与验证留档 | 已完成：官方已测 6/6 家、通过 6/6 家（DeepSeek、月之暗面、通义千问 `qwen3.8-max`、智谱 `glm-5.4`、MiniMax `MiniMax-M4`、Google `gemini-3.5-flash` Batch 3 5/5 通过；`qwen4-max` 4/5、`qwen-plus` 4/5 未通过） | `zhuomo providers --verify <proj> --benchmark 555` |
 

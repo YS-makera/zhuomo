@@ -178,3 +178,58 @@ class DeviceDefaults(unittest.TestCase):
         self.assertEqual(info["lcsc"], "")
         self.assertEqual(info["lcsc_source"], "conflict")
         self.assertFalse(self.report.findings)
+
+    def test_value_precedence_and_summary(self):
+        self.defaults["Value"] = "100nF"
+        self.assertEqual(self.load()["value"], "100nF")
+        self.assertEqual(build_circuit_summary(self.snap, all_pins=True)["components"][0]["value_source"], "device")
+        self.sch = [("DOCHEAD", "s", dict(docType="SCH_PAGE", uuid="s")),
+                    ("COMPONENT", "u", {}),
+                    ("ATTR", "r", dict(parentId="u", key="Designator", value="Q8")),
+                    ("ATTR", "d", dict(parentId="u", key="Device", value="dev")),
+                    ("ATTR", "v", dict(parentId="u", key="Value", value="1uF"))]
+        self.instance["Value"] = None
+        self.assertEqual(self.load()["value"], "1uF")
+        self.assertEqual(self.snap.components[0].value_source, "schematic")
+        self.instance["Value"] = "2.2uF"
+        self.assertEqual(self.load()["value"], "2.2uF")
+        self.assertEqual(self.snap.components[0].value_source, "pcb")
+        self.instance["Value"] = ""
+        self.assertEqual(self.load()["value"], "")
+        self.assertEqual(self.snap.components[0].value_source, "cleared")
+        self.instance["Value"] = 0
+        self.assertEqual(self.load()["value"], "0")
+
+    def test_conflicting_defaults_do_not_pick_a_value(self):
+        self.defaults["Value"] = "10K"
+        self.sch = [("DOCHEAD", "d", dict(docType="DEVICE", uuid="dev")),
+                    ("META", "meta", dict(attributes={"Value": "47K"}))]
+        self.assertEqual(self.load()["value"], "")
+        self.assertTrue(any("Q8" in m and "Value" in m for m in self.snap.parse_notes))
+        self.instance["Value"] = "22K"
+        self.assertEqual(self.load()["value"], "22K")
+
+    def test_unrelated_or_formula_value_is_not_a_rating(self):
+        self.defaults["Value"] = "={Resistance}"
+        self.assertEqual(self.load()["value"], "")
+        self.defaults["Value"] = "10K"
+        self.instance["Device"] = "other"
+        self.assertEqual(self.load()["value"], "")
+
+    def test_unrelated_instance_value_is_not_joined_by_designator(self):
+        self.defaults["Value"] = "10K"
+        self.sch = [("DOCHEAD", "s", dict(docType="SCH_PAGE", uuid="s"))]
+        for name, device, val in [("a", "other", "4K7"), ("b", "dev", None)]:
+            self.sch.extend([
+                ("COMPONENT", name, {}),
+                ("ATTR", name+"r", dict(parentId=name, key="Designator", value="Q8")),
+                ("ATTR", name+"d", dict(parentId=name, key="Device", value=device)),
+                ("ATTR", name+"v", dict(parentId=name, key="Value", value=val))])
+        self.assertEqual(self.load()["value"], "10K")
+
+    def test_conflicting_pcb_values_are_not_overridden_by_library(self):
+        self.defaults["Value"] = "100nF"
+        self.instance["Value"] = "220nF"
+        self.records.append(("ATTR", "alternate", dict(parentId="q", key="Value", value="1uF")))
+        self.assertEqual(self.load()["value"], "")
+        self.assertEqual(self.snap.components[0].value_source, "conflict")

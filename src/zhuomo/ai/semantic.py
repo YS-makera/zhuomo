@@ -33,7 +33,7 @@ _POWER_NET_RE = re.compile(
 
 # A raw input can terminate at a connector and a MOSFET, with no IC supply pin.
 # Match only full voltage-qualified net names, never control suffixes or pin labels.
-_RAW_INPUT_RAIL_RE = re.compile(r"VIN_RAW_[0-9]+V[0-9]*", re.IGNORECASE)
+_RAW_INPUT_RAIL_RE = re.compile(r"(?:VIN_RAW_[0-9]+V[0-9]*|[0-9]+V[0-9]*[ _]IN)", re.IGNORECASE)
 
 
 def _is_power_or_gnd_net(net: str) -> bool:
@@ -91,6 +91,8 @@ def build_circuit_summary(snapshot: BoardSnapshot, max_components: int | None = 
         {
             "designator": c.designator,
             "value": c.value,
+            **({"value_source": c.value_source} if c.value_source and
+               (all_pins or c.value_source not in ("pcb", "schematic")) else {}),
             "footprint": c.footprint,
             "mfg_part": c.manufacturer_part,
             "lcsc": c.lcsc_part,
@@ -235,7 +237,8 @@ def resolve_supply(cap_nets, target_pins, rail="", pin=""):
     if not shared:
         raise ValueError("没有可核对的共用非地网络")
     if rail:
-        shared = [p for p in shared if p["net"].upper() == rail.upper()]
+        canonical = resolve_name(name_index(set(cap_nets) | {p["net"] for p in target_pins}), rail)
+        shared = [p for p in shared if p["net"] == canonical]
         if not shared:
             raise ValueError(f"声明的 {rail} 不是共用非地网络")
     if pin != "":
@@ -335,6 +338,26 @@ def _check_pairs(raw, components, known_des_ci):
     return pairs, evidence, reviews, dropped
 
 
+def name_index(names):
+    """Exact names always win. Only unique spellings allow case-insensitive input."""
+    groups = defaultdict(set)
+    for name in names:
+        groups[name.upper()].add(name)
+    return {key: sorted(group) for key, group in groups.items()}
+
+
+def case_reviews(names):
+    return [f"网络名仅大小写不同：{' / '.join(group)}。按原名分别检查，请核对网表及铜连接"
+            for _, group in sorted(name_index(names).items()) if len(group) > 1]
+
+
+def resolve_name(index, name):
+    options = index.get(name.upper(), ())
+    if name in options:
+        return name
+    return options[0] if len(options) == 1 else None
+
+
 def validate_semantic_payload(
     payload: dict[str, Any],
     known_nets: set[str],
@@ -345,8 +368,8 @@ def validate_semantic_payload(
     source: str = "ai",
 ) -> SemanticContext:
     """Validate and sanitize AI / host-agent JSON output into a SemanticContext with topological guardrails."""
-    known_nets_ci = {n.upper(): n for n in known_nets}
-    known_des_ci = {d.upper(): d for d in known_designators}
+    known_nets_ci = name_index(known_nets)
+    known_des_ci = {key: names[0] for key, names in name_index(known_designators).items() if len(names) == 1}
     if summary is None and snapshot is not None:
         summary = build_circuit_summary(snapshot)
     rows = (summary or {}).get("components", [])
@@ -372,7 +395,7 @@ def validate_semantic_payload(
             continue
         net_s = item.strip()
         if known_nets:
-            canonical = known_nets_ci.get(net_s.upper())
+            canonical = resolve_name(known_nets_ci, net_s)
             if canonical is None:
                 crit_dropped += 1
                 continue
@@ -381,8 +404,8 @@ def validate_semantic_payload(
         if _is_power_or_gnd_net(canonical):
             crit_dropped += 1
             continue
-        if canonical.upper() not in seen_crit:
-            seen_crit.add(canonical.upper())
+        if canonical not in seen_crit:
+            seen_crit.add(canonical)
             critical_nets.append(canonical)
     if len(raw_crit) > 0 and not critical_nets:
         invalidated_fields.append("critical_nets")
@@ -398,6 +421,7 @@ def validate_semantic_payload(
         raw_pairs = {}
         pairs_dropped = 1
     pairs, evidence, reviews, rejected = _check_pairs(raw_pairs, components, known_des_ci)
+    reviews.extend(case_reviews(known_nets))
     pairs_dropped += rejected
     if raw_pairs and not pairs:
         invalidated_fields.append("decoupling_pairs")
@@ -416,7 +440,7 @@ def validate_semantic_payload(
             pwr_dropped += 1
             continue
         if known_nets:
-            canonical = known_nets_ci.get(net_s.upper())
+            canonical = resolve_name(known_nets_ci, net_s)
             if canonical is None:
                 pwr_dropped += 1
                 continue

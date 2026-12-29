@@ -12,7 +12,12 @@ aside,article,.canvas,#detail{min-width:0}article{background:#0d292c}
 #pcb.focus [data-track]:not(.lit){opacity:.29}
 #pcb.focus [data-pad]:not(.lit){opacity:.61}
 #pcb [data-track].lit{stroke:#ffbd52;opacity:1}
-#pcb [data-pad].lit,#pcb [data-via].lit{stroke:#ff985f;stroke-width:.15;opacity:1}
+#pcb [data-pad].lit,#pcb [data-via].lit{stroke:#ff985f;opacity:1}
+#pcb [data-pad].lit{stroke-width:.055}
+#pcb.silkFocus [data-silk]:not(.lit){opacity:.28}
+#pcb.silkFocus [data-silk].lit{fill:#fff8d8}
+#pcb.silkFocus [data-via].lit{stroke:#ffae81}
+#silkInfo{color:#ffdb9c;font-size:13px;margin-bottom:7px}
 #routeBar{display:flex;gap:8px;flex-wrap:wrap;padding:0 16px 10px}
 #routeBar button{font-size:13px;border-radius:7px;padding:5px 12px}
 #routeBar button[aria-pressed=true]{background:#b3efde;color:#0a403c;border-color:#b3efde}
@@ -45,7 +50,10 @@ SCRIPT = r"""
 const tracks=new Map(), pads=new Map();
 for(const node of el('pcb').querySelectorAll('[data-track]'))tracks.set(node.dataset.track,node);
 for(const node of el('pcb').querySelectorAll('[data-pad],[data-via]'))pads.set(node.dataset.pad??node.dataset.via,node);
-let activeRoute=null;
+const examples=new Map(Array.from(el('silkExamples').children,n=>[n.dataset.example,n]));
+const silkMarks=new Map(Array.from(el('conflicts').children,n=>[n.dataset.conflict,n]));
+const silkTexts=new Map(Array.from(el('designators').children,n=>[n.dataset.silk,n]));
+let activeRoute=null,currentSilk=null;
 function drawTrace(r){
  const svg=el('pcb'),bar=el('routeBar'),trace=el('trace');
  trace.replaceChildren();bar.replaceChildren();
@@ -61,12 +69,35 @@ function drawTrace(r){
    bar.append(b);
  }
  const a=activeRoute,ids=a?a.ids:r?.ids||[],points=[],group=!!a||width;
+ if(currentSilk)currentSilk.setAttribute('display','none');
+ currentSilk=r?.rule==='MFG_SILKSCREEN_OVERLAP'?silkMarks.get(ids[0]):null;
+ svg.classList.toggle('silkFocus',!!currentSilk);
+ el('silkInfo').hidden=!currentSilk;
+ for(const n of el('silkExamples').children)n.hidden=!currentSilk||n.dataset.example!==ids[0];
+ if(currentSilk){
+   currentSilk.removeAttribute('display');
+   silkTexts.get(ids[0])?.classList.add('lit');
+   put('silkLayer',currentSilk.dataset.info);
+   const b=currentSilk.getBBox();
+   points.push([b.x,b.y],[b.x+b.width,b.y+b.height]);
+ }
  const lines=[];
  for(const id of ids){
    const n=tracks.get(id)||pads.get(id);
    if(!n)continue;
    n.classList.add('lit');
    const b=n.getBBox();points.push([b.x,b.y],[b.x+b.width,b.y+b.height]);
+   if(zoom&&r?.rule==='ELEC_PASSIVE_SAME_NET'&&n.dataset.number){
+     const labels=[n.dataset.number,n.dataset.net],size=Math.min(b.height*.29,b.width*.31);
+     for(const [i,value] of labels.entries()){
+       const t=document.createElementNS('http://www.w3.org/2000/svg','text');
+       t.textContent=value.length>6?value.slice(0,5)+'…':value;
+       t.setAttribute('x',b.x+b.width/2);t.setAttribute('y',b.y+b.height/2+(i-.5)*size*1.16);
+       t.setAttribute('text-anchor','middle');t.setAttribute('dominant-baseline','central');
+       t.setAttribute('font-size',Math.min(size,b.width*1.1/t.textContent.length));
+       t.setAttribute('fill','#1a3432');t.setAttribute('font-weight','bold');trace.append(t);
+     }
+   }
    if(tracks.has(id)){
      const len=Number(n.dataset.length);
      lines.push(id+'  ·  层 '+n.dataset.layer+'  ·  '+len.toFixed(3)+' mm  ·  宽 '+Number(n.getAttribute('stroke-width')).toFixed(4)+' mm');
@@ -94,7 +125,7 @@ function drawTrace(r){
    mark('line',{x1:x,y1:y,x2:u,y2:v,stroke:'#f7fcfd','stroke-width':.075,'stroke-dasharray':'.28 .22'});
    for(const [cx,cy] of a.endpoints)mark('circle',{cx,cy,r:.49,fill:'none',stroke:'#fff','stroke-width':.12});
  }
- if(!points.length||!group)return null;
+ if(!points.length||!(group||currentSilk||r?.rule==='ELEC_CAP_POLARITY'||r?.rule==='ELEC_PASSIVE_SAME_NET'))return null;
  let x=Infinity,y=Infinity,u=-Infinity,v=-Infinity;
  for(const [a,b] of points){x=Math.min(x,a);u=Math.max(u,a);y=Math.min(y,b);v=Math.max(v,b)}
  const gap=Math.max(2,(u-x)*.12,(v-y)*.12);
@@ -110,7 +141,7 @@ function showTop(){
    desc.textContent=v.routes[0]?.ok&&v.rule==='ELEC_DECOUPLING_DISTANCE'?
       '直线 '+v.routes[0].direct_mm.toFixed(2)+' mm　/　走线 '+v.routes[0].length_mm.toFixed(2)+' mm':
       (v.title===v.message?v.suggestion:v.message);
-   note.className='note';note.textContent=labelOf(v.severity)+'　·　'+(v.fixable?'可预览修复':v.rule==='ELEC_POWER_TRACE_WIDTH'?'核对负载与铜厚':v.routes.length?'核对供电与接地':'查看依据');
+   note.className='note';note.textContent=labelOf(v.severity)+'　·　'+(v.fixable?fixLabel(v):v.rule==='ELEC_POWER_TRACE_WIDTH'?'核对负载与铜厚':v.routes.length?'核对供电与接地':'查看依据');
    btn.append(num,heading,desc,note);
    btn.onclick=()=>{zoom=true;select(v);if(innerWidth<=850)el('pcb').scrollIntoView({block:'center'})};
    v.button=btn;el('topItems').append(btn);

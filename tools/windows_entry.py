@@ -78,7 +78,7 @@ def window():
 
     def choose(folder):
         path = filedialog.askdirectory(title="选择含 PCB 的工程目录") if folder else filedialog.askopenfilename(
-            title="选择嘉立创 EDA 专业版工程文件", filetypes=[("工程或 PCB", "*.eprj3 *.epcb2")])
+            title="选择嘉立创 EDA 专业版工程文件", filetypes=[("工程或 PCB", "*.eprj3 *.epcb2 *.epro2")])
         if path:
             run(Path(path))
 
