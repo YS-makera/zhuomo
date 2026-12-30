@@ -17,7 +17,9 @@ class QuickCheckTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        # Resolve: on Windows CI runners TEMP can carry an 8.3 short name
+        # (RUNNER~1) while Path.resolve()/is_relative_to() use the long form.
+        self.root = Path(tmp.name).resolve()
         self.project = sample(self.root)
         self.pcb = self.project / "demo.epcb2"
         self.package = self.root / "测试.epro2"
