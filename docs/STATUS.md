@@ -10,6 +10,8 @@
 
 ## 进度
 
+- 2026-12-30 20:45 DSH 短路径修复 ca1bf90 验收通过。真实 Windows 8.3 临时目录下四项用例由四项失败变为全部通过。远端 CI 第 37、38 次均成功，含 README 离线演示。
+
 - 2026-12-29 22:13 已统一 Skill 直接首检与主报告优先交付，两个宿主副本已同步。非提权 PowerShell 一次执行 2.070 秒，主报告和预览路径及互链已核对，未测 DSH 端到端开页时间。
 
 - 2026-12-29 22:00 DSH 普通权限复测部分通过，未提权。两次启动尝试中一次实际执行，用时 2.767 秒，118 条记录和 4 项选择一致，原件哈希 7/7 未变。请求后 23.797 秒调用打开修复预览，63.015 秒结束。尚未验证 30 秒内打开主检查报告。
@@ -80,6 +82,8 @@
 - 最新提交：以 `git log -1 --oneline` 为准（本文件随提交更新，哈希会自指）；2026-12-14 建仓推送时为 `02d2d1e`
 
 ## 测试基线
+
+- 2026-12-30 20:45 1e24dc1 真实短路径全量回归，py -3.12 -B -X utf8 run_tests.py 输出 Ran 289 tests in 19.984s，OK，Cases: 12，Clean-board False Positives: 0，Defect Recall: 100.0%，All Exact Match: True，exit=0。
 
 - 2026-12-29 22:13 py -3.12 -X utf8 -B run_tests.py 输出 Ran 289 tests in 13.623s，OK，Cases: 12，Clean-board False Positives: 0，Defect Recall: 100.0%，All Exact Match: True，exit=0。 STM32 对比 118 条记录和 4 项选择一致，7/7 文件哈希未变。
 
